@@ -157,7 +157,7 @@ export default function Usage() {
   function update(name, value) { setFilters(current => ({ ...current, [name]: value })) }
   return (
     <section className="usage-dashboard" aria-labelledby="usage-heading">
-      <h2 id="usage-heading">Usage</h2>
+      <h1 id="usage-heading">Usage</h1>
       {accessError ? <p role="alert">{accessError}</p> : <>
         <div className={canManagePricing ? 'usage-layout' : undefined}>
         {canManagePricing && <aside className="usage-sidebar">

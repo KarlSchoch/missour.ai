@@ -1,0 +1,38 @@
+.artifact-ingest {
+    min-width: 0;
+    color: #243447;
+}
+.artifact-ingest .artifact-source-switch {
+    position: static;
+    top: auto;
+    z-index: auto;
+    background: #f1f5f9;
+    width: auto;
+    display: flex;
+    flex-wrap: wrap;
+    gap: .5rem;
+    margin: 24px 0;
+    padding: 12px;
+    border-radius: 8px;
+}
+.artifact-source-switch a {
+    font: inherit;
+    color: #243447;
+    background: white;
+    padding: .65rem 1.1rem;
+    border: 1px solid #667085;
+    border-radius: .4rem;
+    text-decoration: none;
+}
+.artifact-source-switch a[aria-current="page"] {
+    background: #2563eb;
+    border-color: #2563eb;
+    color: white;
+}
+@media (max-width: 640px) {
+    .artifact-source-switch a { flex: 1; text-align: center; }
+}
+.artifact-source-switch a:focus-visible {
+    outline: 3px solid #2684ff;
+    outline-offset: 3px;
+}

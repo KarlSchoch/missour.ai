@@ -1,0 +1,20 @@
+{% extends "transcription/base.html" %}
+{% load static django_vite %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'transcription/css/ingest.css' %}">{% endblock %}
+{% block title %}Ingest Artifact - missour.ai{% endblock %}
+{% block content %}
+<section class="artifact-ingest" aria-labelledby="artifact-ingest-title">
+<h1 id="artifact-ingest-title">Ingest Artifact</h1>
+<p>Choose how to add your artifact.</p>
+<nav class="artifact-source-switch" aria-label="Artifact source">
+    <a href="{% url 'transcription:ingest_artifact' %}" {% if request.resolver_match.url_name != 'submit_youtube' %}aria-current="page"{% endif %}>Upload a file</a>
+    <a href="{% url 'transcription:submit_youtube' %}" {% if request.resolver_match.url_name == 'submit_youtube' %}aria-current="page"{% endif %}>YouTube URL</a>
+</nav>
+{% block artifact_form %}{% endblock %}
+</section>
+{% endblock %}
+{% block extra_scripts %}
+    {% vite_react_refresh %}
+    {% vite_hmr_client %}
+    {% vite_asset 'src/analyze-audio-page-section.jsx' %}
+{% endblock %}

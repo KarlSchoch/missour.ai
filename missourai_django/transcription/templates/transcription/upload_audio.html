@@ -1,11 +1,8 @@
-{% extends "transcription/base.html" %}
+{% extends "transcription/ingest_artifact.html" %}
 {% load django_vite vite_extras transcription_tags %}
 
-{% block title %}Upload Audio - missour.ai{% endblock %}
-
-{% block content %}
-    <h1>Upload Audio Files for Transcription</h1>
-    <p><a href="{% url 'transcription:submit_youtube' %}">Create a transcript from a YouTube URL</a></p>
+{% block artifact_form %}
+    <h2>Upload an audio file</h2>
     <form method="POST" enctype="multipart/form-data">
         {% csrf_token %}
         {{ form.as_p }}
@@ -14,10 +11,4 @@
         {% endblock %}
         <button type="submit">Upload</button>
     </form>
-{% endblock %}
-
-{% block extra_scripts %}
-    {% vite_react_refresh %}
-    {% vite_hmr_client %}
-    {% vite_asset 'src/analyze-audio-page-section.jsx' %}
 {% endblock %}
