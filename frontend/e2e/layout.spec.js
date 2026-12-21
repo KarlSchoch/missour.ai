@@ -64,7 +64,14 @@ test('shared page geometry and visual baselines', async ({ page }, testInfo) => 
     // Scrolling pages reserve scrollbar space in headed Chromium. Compare
     // against this page's content width, not a non-scrolling page's width.
     const content = await page.locator('main').boundingBox()
-    expect(Math.abs(box.width - content.width)).toBeLessThanOrEqual(1)
+    const inset = await page.locator('main').evaluate(el => {
+      const style = getComputedStyle(el)
+      return { left: parseFloat(style.paddingLeft), right: parseFloat(style.paddingRight) }
+    })
+    expect(inset.left).toBeGreaterThanOrEqual(16)
+    expect(inset.right).toBeGreaterThanOrEqual(16)
+    expect(Math.abs(box.x - content.x - inset.left)).toBeLessThanOrEqual(1)
+    expect(Math.abs(box.width - (content.width - inset.left - inset.right))).toBeLessThanOrEqual(1)
     const header = await page.locator('header').boundingBox()
     expect(box.y).toBeGreaterThanOrEqual(header.y + header.height)
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy()
