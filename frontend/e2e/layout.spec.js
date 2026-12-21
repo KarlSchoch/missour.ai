@@ -82,17 +82,22 @@ test('shared page geometry and visual baselines', async ({ page }, testInfo) => 
   }
 })
 
-test('source switching and validation keep the page shell usable', async ({ page }) => {
+test('source switching and validation keep the page shell usable', async ({ page }, testInfo) => {
   await page.goto('/transcription/ingest/')
   await expect(page.locator('input[type=file]')).toBeVisible()
   await page.getByRole('link', { name: 'YouTube URL', exact: true }).click()
   await expect(page.getByLabel('YouTube video URL')).toBeVisible()
+  await expect(page.locator('.artifact-source-switch a[aria-current="page"]')).toHaveText('YouTube URL')
+  await expect(page.locator('.artifact-source-panel form')).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('youtube-tabs.png'), fullPage: true })
   await page.getByLabel('YouTube video URL').fill('https://example.com/watch?v=invalid')
   await page.getByLabel('I am authorized').check()
   await page.getByRole('button', { name: 'Create transcript', exact: true }).click()
   await expect(page.locator('.errorlist')).toBeVisible()
   await page.getByRole('link', { name: 'Upload a file', exact: true }).click()
   await expect(page.locator('input[type=file]')).toBeVisible()
+  await expect(page.locator('.artifact-source-switch a[aria-current="page"]')).toHaveText('Upload a file')
+  await page.screenshot({ path: testInfo.outputPath('file-tabs.png'), fullPage: true })
   await page.getByRole('button', { name: 'Upload', exact: true }).click()
   expect(await page.locator('input[type=file]').evaluate(el => el.validity.valueMissing)).toBeTruthy()
 })

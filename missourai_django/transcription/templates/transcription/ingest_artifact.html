@@ -1,6 +1,6 @@
 {% extends "transcription/base.html" %}
 {% load static django_vite %}
-{% block extra_head %}<link rel="stylesheet" href="{% static 'transcription/css/ingest.css' %}">{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'transcription/css/ingest.css' %}?v=attached-tabs-1">{% endblock %}
 {% block title %}Ingest Artifact - missour.ai{% endblock %}
 {% block content %}
 <section class="artifact-ingest" aria-labelledby="artifact-ingest-title">
@@ -10,7 +10,9 @@
     <a href="{% url 'transcription:ingest_artifact' %}" {% if request.resolver_match.url_name != 'submit_youtube' %}aria-current="page"{% endif %}>Upload a file</a>
     <a href="{% url 'transcription:submit_youtube' %}" {% if request.resolver_match.url_name == 'submit_youtube' %}aria-current="page"{% endif %}>YouTube URL</a>
 </nav>
-{% block artifact_form %}{% endblock %}
+<div class="artifact-source-panel">
+    {% block artifact_form %}{% endblock %}
+</div>
 </section>
 {% endblock %}
 {% block extra_scripts %}
