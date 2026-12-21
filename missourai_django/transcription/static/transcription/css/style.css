@@ -49,7 +49,7 @@ button:hover{
 }
 
 /* Nav Styling */
-nav {
+header nav {
     background-image: linear-gradient(rgba(0, 0, 0, 0.25), rgba(0, 0, 0, 0.25)), url('../images/missouri-state-house.webp');
     background-size: cover;
     background-position: center;
@@ -65,7 +65,7 @@ nav {
     box-sizing: border-box;
 }
 
-nav ul {
+header nav ul {
     list-style: none;
     display: flex;
     align-items:center;
@@ -73,23 +73,23 @@ nav ul {
     padding-right: 1rem;
 }
 
-nav h1 a {
+header nav h1 a {
     color: #FFFFFF; /* State White for text */
     text-decoration: none;
     padding-left: 1rem;
 }
-nav h1 a:hover {
+header nav h1 a:hover {
     color: #D4AF37; /* Gold Wheat for hover effect */
 }
 
-nav ul li a {
+header nav ul li a {
     color: #FFFFFF; /* State White for text */
     text-decoration: none;
     font-weight: 600;
     padding: 0.5rem;
 }
 
-nav ul li a:hover {
+header nav ul li a:hover {
     color: #D4AF37; /* Gold Wheat for hover effect */
 }
 /* Nav Menu Button Styling */
@@ -162,7 +162,7 @@ details:hover {
         display: list-item;
         padding-left: 1rem; /* Ensure indentation is applied in responsive view */
     }
-    nav ul li a {
+    header nav ul li a {
         font-weight: 200;
     }
     .nav-menu-button-logout {
@@ -174,6 +174,19 @@ details:hover {
 /* Content Offset */ 
 .content-offset {
     padding-top: 5.25rem; /* Adjust padding to match the height of the fixed nav */
+    display: flow-root;
+    min-width: 0;
+}
+/* Shared Django/React page contract. Keep sizing and title spacing here. */
+.content-offset h1 {
+    font-size: 2rem;
+    font-weight: 700;
+    line-height: 1.2;
+    margin: .67em 0;
+    color: #0076A8;
+}
+.content-offset > *, #usage-root, #view-topics-root {
+    min-width: 0;
 }
 /* index.html */
 .tagline {
