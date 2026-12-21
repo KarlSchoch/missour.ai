@@ -80,7 +80,24 @@ test('shared page geometry and visual baselines', async ({ page }, testInfo) => 
     for (const label of ['Usage', 'Transcripts', 'Topics', 'Ingest Artifact']) {
       await expect(menu.getByRole('link', { name: label, exact: true }).filter({ visible: true })).toBeVisible()
     }
+    const activeLabel = name.startsWith('ingest') ? 'Ingest Artifact' : name === 'transcripts' ? 'Transcripts' : title
+    const activeLink = menu.locator('a[aria-current="page"]').filter({ visible: true })
+    await expect(activeLink).toHaveCount(1)
+    await expect(activeLink).toHaveText(activeLabel)
+    const inactiveLink = menu.getByRole('link', { name: activeLabel === 'Usage' ? 'Topics' : 'Usage', exact: true }).filter({ visible: true })
+    await inactiveLink.hover()
+    expect(await inactiveLink.evaluate(el => getComputedStyle(el).backgroundColor)).toBe('rgba(0, 0, 0, 0)')
+    expect(await activeLink.evaluate(el => getComputedStyle(el).textDecorationLine)).toBe('none')
+    expect(await activeLink.evaluate(el => getComputedStyle(el).backgroundColor)).toBe('rgb(212, 175, 55)')
+    expect(await activeLink.evaluate(el => getComputedStyle(el).color)).toBe('rgb(255, 255, 255)')
+    if (activeLabel === 'Ingest Artifact') {
+      const selected = await activeLink.boundingBox()
+      const logout = await menu.getByRole('button', { name: 'Log Out' }).filter({ visible: true }).boundingBox()
+      expect(testInfo.project.name === 'mobile' ? logout.y - (selected.y + selected.height) : logout.x - (selected.x + selected.width)).toBeGreaterThanOrEqual(4)
+    }
+    await expect(activeLink).toHaveAttribute('aria-current', 'page')
     if (testInfo.project.name === 'mobile') await menu.locator('summary').click()
+    await page.mouse.move(0, page.viewportSize().height - 1)
     if (name.startsWith('ingest')) {
       const source = await page.getByRole('navigation', { name: 'Artifact source' }).boundingBox()
       expect(source.y).toBeGreaterThan(box.y + box.height)

@@ -71,6 +71,7 @@ header nav ul {
     align-items:center;
     justify-content: end;
     padding-right: 1rem;
+    gap: .5rem;
 }
 
 header nav h1 a {
@@ -91,6 +92,20 @@ header nav ul li a {
 
 header nav ul li a:hover {
     color: #D4AF37; /* Gold Wheat for hover effect */
+}
+header nav ul li a[aria-current="page"] {
+    background: #D4AF37;
+    border-radius: 4px;
+    text-decoration: none;
+    color: #FFFFFF;
+}
+header nav ul li a[aria-current="page"]:hover {
+    background: #e6c65c;
+    color: #FFFFFF;
+}
+header nav ul li a:focus-visible {
+    outline: 3px solid #D4AF37;
+    outline-offset: 3px;
 }
 /* Nav Menu Button Styling */
 /* Login */
@@ -161,6 +176,7 @@ details:hover {
     .nav-menu-link-details-logged-in {
         display: list-item;
         padding-left: 1rem; /* Ensure indentation is applied in responsive view */
+        margin-block: .75rem;
     }
     header nav ul li a {
         font-weight: 200;
