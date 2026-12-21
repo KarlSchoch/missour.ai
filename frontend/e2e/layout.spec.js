@@ -12,6 +12,37 @@ test.beforeEach(async ({ page }) => {
   await expect(page).not.toHaveURL(/accounts\/login/)
 })
 
+test('header stays stable while React styles load', async ({ page }) => {
+  for (const path of ['transcripts/', 'topics/', 'usage/', 'ingest/', 'youtube/']) {
+    let release
+    const ready = new Promise(resolve => { release = resolve })
+    const hold = async route => { await ready; await route.continue() }
+    await page.route('**/static/assets/*.css', hold)
+    try {
+      await page.goto(`/transcription/${path}`, { waitUntil: 'commit' })
+      await page.locator('main').waitFor({ state: 'attached' })
+      await expect(page.locator('header nav')).toHaveCSS('position', 'fixed')
+      const measure = () => page.locator('header nav').evaluate(nav => {
+        return [nav, ...nav.querySelectorAll('a, button, summary')].filter(el => el.getClientRects().length).map(el => {
+          const r = el.getBoundingClientRect(), s = getComputedStyle(el)
+          return { text: el.textContent.trim().slice(0, 30), x: r.x, y: r.y, width: r.width, height: r.height, font: s.font }
+        })
+      })
+      const before = await measure()
+      release()
+      await page.waitForLoadState('networkidle')
+      const after = await measure()
+      expect(after.length).toBe(before.length)
+      for (let i = 0; i < before.length; i++) {
+        expect(after[i].font, `${path}: ${before[i].text}`).toBe(before[i].font)
+        for (const dimension of ['x', 'y', 'width', 'height']) {
+          expect(Math.abs(after[i][dimension] - before[i][dimension]), `${path}: ${before[i].text} ${dimension}`).toBeLessThanOrEqual(1)
+        }
+      }
+    } finally { release(); await page.unroute('**/static/assets/*.css', hold) }
+  }
+})
+
 test('header spans the viewport with the menu closed and open', async ({ page }, testInfo) => {
   for (const path of ['transcripts/', 'topics/', 'usage/', 'ingest/', 'youtube/']) {
     await page.goto(`/transcription/${path}`)

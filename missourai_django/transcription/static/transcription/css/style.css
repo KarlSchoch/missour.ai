@@ -13,6 +13,9 @@
 * {
     font-family: Merriweather; /* Set a default font for the entire document */
 }
+/* Match the eventual React reset from the first paint. */
+html { overflow-y: scroll; }
+body { margin: 0; }
 
 h1 {
     font-size: 2rem;
@@ -50,6 +53,10 @@ button:hover{
 
 /* Nav Styling */
 header nav {
+    font-size: 16px;
+    line-height: 1.55;
+    font-weight: 400;
+    left: 0;
     background-image: linear-gradient(rgba(0, 0, 0, 0.25), rgba(0, 0, 0, 0.25)), url('../images/missouri-state-house.webp');
     background-size: cover;
     background-position: center;
@@ -66,12 +73,26 @@ header nav {
 }
 
 header nav ul {
+    margin: 1em 0;
+    padding-left: 40px;
     list-style: none;
     display: flex;
     align-items:center;
     justify-content: end;
     padding-right: 1rem;
     gap: .5rem;
+}
+header nav h1 {
+    font-size: 2rem;
+    font-weight: 700;
+    line-height: 1.55;
+    margin: .67em 0;
+}
+header nav button {
+    font-size: 16px;
+    line-height: 1.55;
+    font-weight: 400;
+    box-sizing: border-box;
 }
 
 header nav h1 a {

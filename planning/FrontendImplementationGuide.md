@@ -6,7 +6,12 @@ All pages extend `transcription/base.html`. It owns the header, main landmark,
 header offset and full available content width. `style.css` owns the shared
 1rem horizontal content gutters, matching the header inset.
 Feature roots must not add another page gutter. `style.css` owns the shared h1
-size, line height, margins and color. React renders inside the content block,
+size, line height, margins and color, and header typography from the first paint;
+do not depend on React's global
+CSS to size the header. The root reserves vertical scrollbar space so menu
+positions do not shift between long and short pages. Browser tests delay React
+stylesheets to verify the header stays stable while those styles load.
+React renders inside the content block,
 with no second page shell. Do not add top padding, horizontal page padding or
 max-width to individual roots. Use one h1 per page, including React pages.
 Put spacing between sections inside the page, rather than on its root.
