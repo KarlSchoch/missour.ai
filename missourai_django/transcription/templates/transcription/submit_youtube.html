@@ -1,7 +1,6 @@
 {% extends "transcription/ingest_artifact.html" %}
 {% load django_vite vite_extras transcription_tags %}
 {% block artifact_form %}
-<h2>Add a YouTube URL</h2>
 <p>Submit a public video or completed livestream archive, up to eight hours long. English captions are used when available; otherwise English audio is transcribed.</p>
 <form method="POST">
     {% csrf_token %}
