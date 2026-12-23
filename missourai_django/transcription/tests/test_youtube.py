@@ -19,7 +19,8 @@ from transcription.tasks import transcribe_youtube, tag_saved_transcript
 from transcription.transcription_utils.captions import english_tracks, normalize_json3
 from transcription.transcription_utils.sources import SourceError, SourceResult, validate_english_response, validate_video_metadata, youtube_source
 from transcription.transcription_utils.transcription_manager import TranscriptionManager
-from transcription.transcription_utils.youtube import YouTubeSource
+from transcription.transcription_utils.youtube import RetrievalBlocked, YouTubeSource
+from transcription.transcription_utils.supadata import native_captions, caption_events, public_metadata
 
 VIDEO = "aircAruvnKk"
 URL = f"https://www.youtube.com/watch?v={VIDEO}"
@@ -39,6 +40,65 @@ def track(lang="en", **extra):
 
 
 class SourceTests(SimpleTestCase):
+    @patch.dict(os.environ, {"SUPADATA_API": "fake-key"})
+    @patch("transcription.transcription_utils.supadata.read_response")
+    def test_native_captions_request_and_language(self, read):
+        read.return_value = json.dumps({"lang": "en", "content": [
+            {"text": "Hello", "offset": 0, "duration": 1000}]})
+        data = native_captions(URL, 20)
+        request = read.call_args.args[0]
+        self.assertIn("mode=native", request.full_url)
+        self.assertNotIn("fake-key", request.full_url)
+        self.assertEqual(normalize_json3(data, 10)[0], "Hello")
+        for invalid in ({"lang": "fr", "content": [{}]}, {"lang": "en", "content": []},
+                        {"lang": "en", "content": [{"text": "invalid"}]}):
+            with self.assertRaises(ValueError):
+                caption_events(invalid)
+
+    @patch("transcription.transcription_utils.supadata.read_response")
+    def test_public_page_checks(self, read):
+        page = (f'<meta property="og:url" content="{URL}"><meta property="og:title" content="Title">'
+                '<meta itemprop="isFamilyFriendly" content="true"><meta itemprop="duration" content="PT2M">')
+        read.return_value = page.encode()
+        self.assertEqual(public_metadata(URL, 20)["duration"], 120)
+        for invalid in [page + '"isUnlisted":true', page.replace("true", "false"),
+                        page + '<meta itemprop="isLiveBroadcast" content="True">', page.replace(VIDEO, "another")]:
+            read.return_value = invalid.encode()
+            with self.assertRaises(ValueError):
+                public_metadata(URL, 20)
+
+    @override_settings(SUPADATA_API="secret")
+    @patch("transcription.transcription_utils.youtube.subprocess.run")
+    def test_block_and_quota_are_sanitized_and_not_retried(self, run):
+        run.return_value = SimpleNamespace(returncode=1, stderr="Sign in to confirm you’re not a bot")
+        with self.assertRaises(RetrievalBlocked):
+            YouTubeSource().retrieve("metadata", URL)
+        self.assertNotIn("SUPADATA_API", run.call_args.kwargs["env"])
+        run.return_value = SimpleNamespace(returncode=1, stderr="quota")
+        with self.assertRaisesRegex(SourceError, "limit"):
+            YouTubeSource().retrieve("supadata", URL)
+        self.assertEqual(run.call_count, 2)
+        self.assertNotIn("secret", run.call_args.args[0])
+
+    @override_settings(YOUTUBE_RETRIEVAL_ATTEMPTS=2)
+    @patch("transcription.transcription_utils.youtube.time.sleep")
+    @patch("transcription.transcription_utils.youtube.subprocess.run")
+    def test_unavailable_retries_without_assuming_restriction(self, run, sleep):
+        run.side_effect = [
+            SimpleNamespace(returncode=1, stderr="HTTP Error 503: Service Unavailable"),
+            SimpleNamespace(returncode=0, stdout='{"path": "audio.webm"}'),
+        ]
+        self.assertEqual(YouTubeSource().retrieve("audio", URL)["path"], "audio.webm")
+        sleep.assert_called_once()
+
+    @override_settings(YOUTUBE_RETRIEVAL_ATTEMPTS=2)
+    @patch("transcription.transcription_utils.youtube.subprocess.run")
+    def test_explicit_private_video_stops_immediately(self, run):
+        run.return_value = SimpleNamespace(returncode=1, stderr="Video unavailable. Private video")
+        with self.assertRaisesRegex(SourceError, "video is private"):
+            YouTubeSource().retrieve("metadata", URL)
+        run.assert_called_once()
+
     def test_url_allowlist_and_canonicalization(self):
         for url in [URL, f"https://youtu.be/{VIDEO}?t=12", f"https://m.youtube.com/watch?v={VIDEO}",
                     f"https://www.youtube.com/live/{VIDEO}"]:
@@ -120,7 +180,34 @@ class SourceTests(SimpleTestCase):
         self.assertIn("timeout", run.call_args.kwargs)
 
 
+@override_settings(SUPADATA_API="")
 class ManagerSourceTests(SimpleTestCase):
+    @override_settings(SUPADATA_API="test")
+    @patch.object(YouTubeSource, "retrieve")
+    def test_missing_tracks_try_native_before_audio(self, retrieve):
+        retrieve.side_effect = [metadata(), {"events": [caption("Text")], "language": "en"}]
+        result = TranscriptionManager(youtube_url=URL).process_source()
+        self.assertEqual(result.provenance, "supadata_captions")
+        self.assertEqual([c.args[0] for c in retrieve.call_args_list], ["metadata", "supadata"])
+
+    @override_settings(SUPADATA_API="")
+    @patch.object(YouTubeSource, "retrieve", side_effect=RetrievalBlocked("verification"))
+    def test_no_key_preserves_direct_failure(self, retrieve):
+        with self.assertRaises(RetrievalBlocked):
+            TranscriptionManager(youtube_url=URL).process_source()
+        retrieve.assert_called_once()
+
+    @override_settings(SUPADATA_API="test")
+    @patch.object(YouTubeSource, "retrieve")
+    def test_supadata_does_not_override_restrictions_or_start_paid_audio_on_block(self, retrieve):
+        for responses in ([SourceError("private")], [RetrievalBlocked("blocked"), metadata(duration=30000)],
+                          [RetrievalBlocked("blocked"), metadata(), SourceError("quota")]):
+            retrieve.reset_mock()
+            retrieve.side_effect = responses
+            with self.assertRaises(SourceError):
+                TranscriptionManager(youtube_url=URL).process_source()
+            self.assertEqual(retrieve.call_count, len(responses))
+
     def test_media_timeout_removes_partial_output(self):
         manager = TranscriptionManager(youtube_url=URL)
         with tempfile.TemporaryDirectory() as folder:
@@ -226,6 +313,7 @@ class ManagerSourceTests(SimpleTestCase):
         self.assertTrue(all(not Path(path).exists() for path in chunk_paths + normalized_paths + folders))
 
 
+@override_settings(SUPADATA_API="")
 class YouTubeWorkflowTests(TestCase):
     def setUp(self):
         self.user = get_user_model().objects.create_user(username="youtube-user")
@@ -283,6 +371,23 @@ class YouTubeWorkflowTests(TestCase):
             related_object_id=transcript.pk)
         attempt = TranscriptionBillingAttempt.objects.create(background_job=job, transcript=transcript)
         return transcript, job, attempt
+
+    @override_settings(SUPADATA_API="test")
+    @patch.object(YouTubeSource, "retrieve")
+    def test_supadata_delivery_after_block(self, retrieve):
+        transcript, job, attempt = self.make_job()
+        retrieve.side_effect = [RetrievalBlocked("verification"), metadata(),
+                                {"events": [caption("English text")], "language": "en"}]
+        transcribe_youtube.run(job.pk, transcript.pk, [])
+        self.assertEqual([c.args[0] for c in retrieve.call_args_list], ["metadata", "page", "supadata"])
+        transcript.refresh_from_db()
+        attempt.refresh_from_db()
+        self.assertEqual(transcript.provenance, "supadata_captions")
+        self.assertEqual(transcript.video_title, "Hearing")
+        self.assertEqual(transcript.transcript_text, "English text")
+        self.assertTrue(attempt.caption_delivery)
+        self.assertEqual(attempt.billing_state, "finalized")
+        self.assertFalse(UsageEvent.objects.exists())
 
     @patch("transcription.tasks.TaggingManager")
     @patch("transcription.tasks.TranscriptionManager")

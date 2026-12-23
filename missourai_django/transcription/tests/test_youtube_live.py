@@ -11,12 +11,13 @@ from types import SimpleNamespace
 from unittest import skipUnless
 from unittest.mock import Mock, patch
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 
 from transcription.transcription_utils.transcription_manager import TranscriptionManager
 
 
 @skipUnless(os.getenv("RUN_YOUTUBE_LIVE_TESTS") == "1", "Live YouTube tests are opt-in")
+@override_settings(SUPADATA_API="")
 class LiveYouTubeTests(SimpleTestCase):
     def setUp(self):
         # Prevent all actual SDK construction, even when real credentials exist.

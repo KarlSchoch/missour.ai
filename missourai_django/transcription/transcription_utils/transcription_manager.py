@@ -40,7 +40,7 @@ from transcription.services.pricing import (
 from transcription.services.transcription_billing import record_transcription_usage
 from .sources import SourceError, SourceResult, validate_english_response, validate_video_metadata, youtube_source
 from .captions import english_tracks, normalize_json3
-from .youtube import YouTubeSource
+from .youtube import RetrievalBlocked, YouTubeSource
 
 logger = logging.getLogger(__name__)
 
@@ -817,13 +817,22 @@ class TranscriptionManager:
             return SourceResult(self._create_audio_transcript(), "uploaded_audio")
         source = YouTubeSource()
         self.progress("checking_captions")
-        info = source.retrieve("metadata", self.youtube_url)
-        video_id, _ = youtube_source(self.youtube_url)
+        video_id, canonical = youtube_source(self.youtube_url)
+        errors = []
+        blocked = False
+        try:
+            info = source.retrieve("metadata", canonical)
+        except RetrievalBlocked as exc:
+            if not settings.SUPADATA_API:
+                raise
+            blocked = True
+            errors.append(str(exc))
+            self.retrieval_errors = errors
+            info = source.retrieve("page", canonical)
         if info.get("id") != video_id:
             raise SourceError("The retrieved video does not match the submitted URL.")
         validate_video_metadata(info, settings.YOUTUBE_MAX_DURATION_SECONDS)
         self.metadata_callback(info)
-        errors = []
         for provenance, language, url in english_tracks(info):
             try:
                 data = source.retrieve("caption", url)
@@ -831,6 +840,17 @@ class TranscriptionManager:
                 return SourceResult(text, provenance, info.get("title") or "", info["duration"], language, warnings, errors)
             except (SourceError, TypeError, ValueError, AttributeError) as exc:
                 errors.append(str(exc) if isinstance(exc, SourceError) else "English captions were malformed.")
+        if settings.SUPADATA_API:
+            try:
+                data = source.retrieve("supadata", canonical)
+                text, warnings = normalize_json3(data, info["duration"], settings.YOUTUBE_CAPTION_GAP_SECONDS)
+                return SourceResult(text, "supadata_captions", info.get("title") or "", info["duration"],
+                                    data["language"], warnings, errors)
+            except SourceError as exc:
+                # A blocked extractor cannot provide audio either.
+                if blocked:
+                    raise
+                errors.append(str(exc))
         errors = list(dict.fromkeys(errors)) or ["No usable original English caption track was available."]
         self.retrieval_errors = errors
         if self.model_name not in {"gpt-transcribe", "whisper-1"}:

@@ -1,6 +1,6 @@
 """Isolated retrieval process: parent enforces a hard wall-clock timeout.
 
-No Django imports, cookies, credentials, plugins, or generic URL extractor.
+No Django imports, YouTube credentials, plugins, or generic URL extractor.
 """
 import argparse
 import ipaddress
@@ -45,7 +45,6 @@ def run(args):
         return json.loads(content)
 
     os.environ["YTDLP_NO_PLUGINS"] = "1"
-    from yt_dlp import YoutubeDL
 
     def video_filter(info, *, incomplete=False):
         if not incomplete:
@@ -59,6 +58,12 @@ def run(args):
     import re
     if not re.fullmatch(r"https://www\.youtube\.com/watch\?v=[A-Za-z0-9_-]{11}", args.source):
         raise ValueError("Unsupported YouTube URL.")
+    if args.operation in {"page", "supadata"}:
+        from supadata import native_captions, public_metadata
+        if args.operation == "page":
+            return public_metadata(args.source, args.socket_timeout)
+        return native_captions(args.source, args.socket_timeout)
+    from yt_dlp import YoutubeDL
     options = {
         "quiet": True, "no_warnings": True, "noplaylist": True, "noprogress": True,
         "socket_timeout": args.socket_timeout, "retries": 1,
@@ -90,7 +95,7 @@ def run(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("operation", choices=["metadata", "caption", "audio"])
+    parser.add_argument("operation", choices=["metadata", "caption", "audio", "page", "supadata"])
     parser.add_argument("source")
     parser.add_argument("--directory", default="")
     parser.add_argument("--socket-timeout", type=int, default=20)
@@ -101,5 +106,5 @@ if __name__ == "__main__":
         sys.stdout.write(json.dumps(result))
     except Exception as exc:
         # The parent records sanitized failures; signed URLs never enter the DB/UI.
-        sys.stderr.write(str(exc))
+        sys.stderr.buffer.write(str(exc).encode("utf-8", errors="replace"))
         sys.exit(1)

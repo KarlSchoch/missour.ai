@@ -1,6 +1,6 @@
 """HTTP submission -> real YouTube/media -> worker -> ledger -> transcript page.
 
-Opt-in via RUN_YOUTUBE_LIVE_TESTS=1. No broker or paid provider is used.
+Opt-in via RUN_YOUTUBE_LIVE_TESTS=1. Supadata requires separate credit opt-in.
 Existing unit tests cover caption parsing, retries, deduplication and tagging;
 these tests cover their integration with live retrieval and persisted delivery.
 """
@@ -18,10 +18,11 @@ from django.utils.html import escape
 from transcription.models import BackgroundJob, Transcript, TranscriptionBillingAttempt, UsageEvent
 from transcription.tasks import transcribe_youtube
 from transcription.tests import test_youtube_live
+from transcription.transcription_utils.youtube import RetrievalBlocked, YouTubeSource
 
 
 @skipUnless(os.getenv("RUN_YOUTUBE_LIVE_TESTS") == "1", "Live YouTube tests are opt-in")
-@override_settings(TRANSCRIPTION_MODEL="gpt-transcribe")
+@override_settings(TRANSCRIPTION_MODEL="gpt-transcribe", SUPADATA_API="")
 class LiveDeliveryBillingTests(TestCase):
     def setUp(self):
         test_youtube_live.LiveYouTubeTests.setUp(self)
@@ -68,6 +69,27 @@ class LiveDeliveryBillingTests(TestCase):
         transcript, attempt = self.submit_and_process(os.getenv(
             "YOUTUBE_LIVE_CAPTION_URL", "https://www.youtube.com/watch?v=aircAruvnKk"))
         self.assertIn(transcript.provenance, {"creator_captions", "automatic_captions"})
+        self.assert_delivered(transcript)
+        self.assertTrue(attempt.caption_delivery)
+        self.assertEqual(attempt.billing_state, "finalized")
+        self.assertFalse(UsageEvent.objects.exists())
+        self.sdk.assert_not_called()
+
+    @skipUnless(os.getenv("RUN_SUPADATA_LIVE_TESTS") == "1", "Uses Supadata credits")
+    @override_settings(SUPADATA_API=os.getenv("SUPADATA_API", ""))
+    def test_live_supadata_delivery_after_block(self):
+        original = YouTubeSource.retrieve
+
+        def blocked(source, operation, *args):
+            if operation == "metadata":
+                raise RetrievalBlocked("YouTube requires verification from this server.")
+            self.assertIn(operation, ("page", "supadata"))
+            return original(source, operation, *args)
+
+        with patch.object(YouTubeSource, "retrieve", blocked):
+            transcript, attempt = self.submit_and_process(os.getenv(
+                "YOUTUBE_LIVE_CAPTION_URL", "https://www.youtube.com/watch?v=R9uABTqAKAE"))
+        self.assertEqual(transcript.provenance, "supadata_captions")
         self.assert_delivered(transcript)
         self.assertTrue(attempt.caption_delivery)
         self.assertEqual(attempt.billing_state, "finalized")

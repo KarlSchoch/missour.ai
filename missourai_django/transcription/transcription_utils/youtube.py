@@ -1,5 +1,6 @@
-"""Bounded, credential-free YouTube retrieval behind the manager."""
+"""Bounded source retrieval. Only the Supadata operation receives its API key."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -8,6 +9,10 @@ import time
 from django.conf import settings
 
 from .sources import SourceError
+
+
+class RetrievalBlocked(SourceError):
+    """Direct extraction failed before the video could be checked."""
 
 
 class YouTubeSource:
@@ -21,23 +26,41 @@ class YouTubeSource:
         timeout = (settings.YOUTUBE_DOWNLOAD_TIMEOUT_SECONDS if operation == "audio"
                    else settings.YOUTUBE_RETRIEVAL_TIMEOUT_SECONDS)
         # No whole-job retry. These attempts happen strictly before STT calls.
-        for attempt in range(settings.YOUTUBE_RETRIEVAL_ATTEMPTS):
+        env = os.environ.copy()
+        env.pop("SUPADATA_API", None)
+        if operation == "supadata":
+            env["SUPADATA_API"] = settings.SUPADATA_API
+        attempts = 1 if operation in {"supadata", "page"} else settings.YOUTUBE_RETRIEVAL_ATTEMPTS
+        for attempt in range(attempts):
             try:
-                result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", timeout=timeout)
+                result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", timeout=timeout, env=env)
                 if result.returncode == 0:
                     return json.loads(result.stdout)
                 detail = result.stderr.lower()
+                if operation == "supadata":
+                    from .supadata import ERRORS
+                    raise SourceError(ERRORS.get(detail.strip(), "Supadata could not retrieve English captions."))
                 if "duration limit" in detail:
                     raise SourceError(f"The video exceeds the {settings.YOUTUBE_MAX_DURATION_SECONDS / 3600:g}-hour duration limit.")
                 if "completed videos" in detail:
                     raise SourceError("Active, upcoming, or unavailable livestreams are not supported.")
-                if "private" in detail or "unavailable" in detail or "age-restricted" in detail:
-                    raise SourceError("This video is inaccessible or restricted. Please use a public video.")
+                # "Unavailable" also covers temporary service errors and missing duration.
+                if "private video" in detail or "video is private" in detail:
+                    raise SourceError("This video is private. Please use a public video.")
+                if "age-restricted" in detail or "confirm your age" in detail:
+                    raise SourceError("Age-restricted videos are not supported.")
+                if "only publicly accessible videos" in detail:
+                    raise SourceError("Only publicly accessible videos are supported.")
+                if "not a bot" in detail or "confirm you're human" in detail.replace("\u2019", "'"):
+                    raise RetrievalBlocked("YouTube requires verification from this server.")
             except (subprocess.TimeoutExpired, json.JSONDecodeError):
                 pass
-            if attempt + 1 < settings.YOUTUBE_RETRIEVAL_ATTEMPTS:
+            if attempt + 1 < attempts:
                 time.sleep(min(attempt + 1, 3))
-        messages = {"metadata": "Could not retrieve this public video's metadata.",
+        if operation == "metadata":
+            raise RetrievalBlocked("Could not retrieve video details from YouTube. Check the link or try again later.")
+        messages = {"page": "Could not verify eligibility on the public YouTube page.",
+                    "supadata": "The Supadata caption request timed out or returned invalid data.",
                     "caption": "English captions could not be retrieved.",
-                    "audio": "The video audio could not be downloaded."}
+                    "audio": "No usable English captions were retrieved and the audio download failed. Please try again later."}
         raise SourceError(messages[operation])

@@ -811,7 +811,31 @@ with zero speech-to-text usage events. Audio keeps the existing delivery-gated
 usage accounting. Tagging runs only for selected topics; summaries remain separate
 user requests. No wallet checks or reservations are introduced.
 
-Deployment requires migration `0024_youtube_sources`, a rebuilt worker image,
+### Optional Supadata caption fallback
+
+Set `SUPADATA_API` in the worker's runtime environment to enable native captions.
+Leave it empty to disable. Rebuild both web and celery-worker for the new
+transcript source label. The production entrypoint runs migration
+`0025_supadata_captions` automatically.
+
+Direct English captions still take priority. If yt-dlp cannot retrieve metadata,
+the worker checks the public watch page for the video ID, title, duration, rating,
+visibility indicators and livestream status. A missing or blocked page can prevent
+fallback. Explicitly restricted videos are rejected. When no direct English
+captions are usable, the worker sends the canonical public URL to Supadata once
+with `mode=native`. This can consume a provider credit. The returned default track
+must be English. No Supadata AI generation or automatic provider retries occur.
+If direct metadata worked, the existing audio path remains available after
+caption failures. Otherwise a failed fallback stops before speech-to-text.
+
+To exercise the fallback in a test database, set `RUN_YOUTUBE_LIVE_TESTS=1`
+and `RUN_SUPADATA_LIVE_TESTS=1` and run
+`python manage.py test transcription.tests.test_youtube_live_delivery.LiveDeliveryBillingTests.test_live_supadata_delivery_after_block`.
+This simulates only the initial extraction block, uses real public metadata and
+Supadata credits, and mocks OpenAI. Set `YOUTUBE_LIVE_CAPTION_URL` to override
+the default public test video.
+
+YouTube ingestion requires migration `0024_youtube_sources`, a rebuilt worker image,
 and the existing Celery queue/worker. The Docker image includes Deno and the locked
 `yt-dlp[default]`/EJS dependencies. Local Python-only development also needs a
 supported Deno runtime on PATH for full YouTube extraction. Keep yt-dlp and EJS

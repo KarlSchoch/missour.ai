@@ -378,6 +378,7 @@ class Transcript(models.Model):
     source_duration_seconds = models.FloatField(null=True, blank=True)
     provenance = models.CharField(max_length=30, blank=True, default="", choices=[
         ("uploaded_audio", "Uploaded audio transcription"), ("creator_captions", "Creator-provided English captions"),
+        ("supadata_captions", "English captions via Supadata"),
         ("automatic_captions", "Automatic English captions"), ("audio_transcription", "YouTube audio transcription")])
     caption_language = models.CharField(max_length=20, blank=True, default="")
     source_warnings = models.JSONField(default=list, blank=True)
