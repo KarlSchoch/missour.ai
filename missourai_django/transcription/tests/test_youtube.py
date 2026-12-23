@@ -21,6 +21,7 @@ from transcription.transcription_utils.sources import SourceError, SourceResult,
 from transcription.transcription_utils.transcription_manager import TranscriptionManager
 from transcription.transcription_utils.youtube import RetrievalBlocked, YouTubeSource
 from transcription.transcription_utils.supadata import native_captions, caption_events, public_metadata
+from transcription.transcription_utils.youtube_api import video_metadata
 
 VIDEO = "aircAruvnKk"
 URL = f"https://www.youtube.com/watch?v={VIDEO}"
@@ -40,6 +41,40 @@ def track(lang="en", **extra):
 
 
 class SourceTests(SimpleTestCase):
+    @patch.dict(os.environ, {"YOUTUBE_DATA_API_KEY": "test-secret"})
+    @patch("transcription.transcription_utils.youtube_api.read_response")
+    def test_data_api_validates_archive_and_eligibility(self, read):
+        item = {"id": VIDEO, "snippet": {"title": "Hearing", "liveBroadcastContent": "none"},
+                "status": {"privacyStatus": "public"}, "contentDetails": {"duration": "PT2H2M10S"},
+                "liveStreamingDetails": {"actualEndTime": "2026-12-10T17:03:56Z"}}
+        read.return_value = json.dumps({"items": [item]})
+        info = video_metadata(VIDEO, 20)
+        self.assertEqual(info["live_status"], "was_live")
+        self.assertEqual(validate_video_metadata(info, 28800), 7330)
+        request = read.call_args.args[0]
+        self.assertNotIn("test-secret", request.full_url)
+        self.assertEqual(request.get_header("X-goog-api-key"), "test-secret")
+        for changes in ({"id": "another"}, {"status": {}}, {"liveStreamingDetails": {}},
+                        {"status": {"privacyStatus": "unlisted"}},
+                        {"contentDetails": {"duration": "PT9H"}},
+                        {"contentDetails": {"duration": "PT2M", "contentRating": {"ytRating": "ytAgeRestricted"}}}):
+            read.return_value = json.dumps({"items": [{**item, **changes}]})
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                validate_video_metadata(video_metadata(VIDEO, 20), 28800)
+
+    @override_settings(SUPADATA_API="caption-key", YOUTUBE_DATA_API_KEY="metadata-key")
+    @patch("transcription.transcription_utils.youtube.subprocess.run")
+    def test_keys_are_isolated_and_api_errors_sanitized(self, run):
+        run.return_value = SimpleNamespace(returncode=1, stderr="metadata-key")
+        with self.assertRaisesRegex(SourceError, "Could not verify video details"):
+            YouTubeSource().retrieve("youtube_api", URL)
+        run.assert_called_once()
+        self.assertNotIn("SUPADATA_API", run.call_args.kwargs["env"])
+        self.assertEqual(run.call_args.kwargs["env"]["YOUTUBE_DATA_API_KEY"], "metadata-key")
+        run.return_value = SimpleNamespace(returncode=0, stdout="{}")
+        YouTubeSource().retrieve("supadata", URL)
+        self.assertNotIn("YOUTUBE_DATA_API_KEY", run.call_args.kwargs["env"])
+
     @patch.dict(os.environ, {"SUPADATA_API": "fake-key"})
     @patch("transcription.transcription_utils.supadata.read_response")
     def test_native_captions_request_and_language(self, read):
@@ -182,6 +217,15 @@ class SourceTests(SimpleTestCase):
 
 @override_settings(SUPADATA_API="")
 class ManagerSourceTests(SimpleTestCase):
+    @override_settings(SUPADATA_API="test", YOUTUBE_DATA_API_KEY="test")
+    @patch.object(YouTubeSource, "retrieve")
+    def test_data_api_skips_blocked_page_and_uses_supadata(self, retrieve):
+        retrieve.side_effect = [RetrievalBlocked("blocked"), metadata(),
+                                {"events": [caption("English text")], "language": "en"}]
+        result = TranscriptionManager(youtube_url=URL).process_source()
+        self.assertEqual(result.provenance, "supadata_captions")
+        self.assertEqual([c.args[0] for c in retrieve.call_args_list], ["metadata", "youtube_api", "supadata"])
+
     @override_settings(SUPADATA_API="test")
     @patch.object(YouTubeSource, "retrieve")
     def test_missing_tracks_try_native_before_audio(self, retrieve):
@@ -372,7 +416,7 @@ class YouTubeWorkflowTests(TestCase):
         attempt = TranscriptionBillingAttempt.objects.create(background_job=job, transcript=transcript)
         return transcript, job, attempt
 
-    @override_settings(SUPADATA_API="test")
+    @override_settings(SUPADATA_API="test", YOUTUBE_DATA_API_KEY="")
     @patch.object(YouTubeSource, "retrieve")
     def test_supadata_delivery_after_block(self, retrieve):
         transcript, job, attempt = self.make_job()

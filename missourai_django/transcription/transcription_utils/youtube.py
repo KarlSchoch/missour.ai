@@ -1,4 +1,4 @@
-"""Bounded source retrieval. Only the Supadata operation receives its API key."""
+"""Bounded source retrieval. Pass each provider key only to its own operation."""
 import json
 import os
 from pathlib import Path
@@ -28,15 +28,21 @@ class YouTubeSource:
         # No whole-job retry. These attempts happen strictly before STT calls.
         env = os.environ.copy()
         env.pop("SUPADATA_API", None)
+        env.pop("YOUTUBE_DATA_API_KEY", None)
         if operation == "supadata":
             env["SUPADATA_API"] = settings.SUPADATA_API
-        attempts = 1 if operation in {"supadata", "page"} else settings.YOUTUBE_RETRIEVAL_ATTEMPTS
+        if operation == "youtube_api":
+            env["YOUTUBE_DATA_API_KEY"] = settings.YOUTUBE_DATA_API_KEY
+        attempts = 1 if operation in {"supadata", "page", "youtube_api"} else settings.YOUTUBE_RETRIEVAL_ATTEMPTS
         for attempt in range(attempts):
             try:
                 result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", timeout=timeout, env=env)
                 if result.returncode == 0:
                     return json.loads(result.stdout)
                 detail = result.stderr.lower()
+                if operation == "youtube_api":
+                    from .youtube_api import ERRORS
+                    raise SourceError(ERRORS.get(detail.strip(), "Could not verify video details with the YouTube Data API."))
                 if operation == "supadata":
                     from .supadata import ERRORS
                     raise SourceError(ERRORS.get(detail.strip(), "Supadata could not retrieve English captions."))
@@ -60,6 +66,7 @@ class YouTubeSource:
         if operation == "metadata":
             raise RetrievalBlocked("Could not retrieve video details from YouTube. Check the link or try again later.")
         messages = {"page": "Could not verify eligibility on the public YouTube page.",
+                    "youtube_api": "The YouTube Data API timed out or returned invalid data.",
                     "supadata": "The Supadata caption request timed out or returned invalid data.",
                     "caption": "English captions could not be retrieved.",
                     "audio": "No usable English captions were retrieved and the audio download failed. Please try again later."}

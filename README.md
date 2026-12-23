@@ -819,7 +819,13 @@ transcript source label. The production entrypoint runs migration
 `0025_supadata_captions` automatically.
 
 Direct English captions still take priority. If yt-dlp cannot retrieve metadata,
-the worker checks the public watch page for the video ID, title, duration, rating,
+set `YOUTUBE_DATA_API_KEY` alongside `SUPADATA_API` to use the YouTube Data API
+v3 videos.list endpoint instead of the watch page. Enable that API in Google Cloud
+and restrict the key to it and the production worker's outbound IP. Recreate
+celery-worker after changing its environment. No Google login or OAuth is required.
+API errors stop processing before spending Supadata credits.
+
+Without a Data API key, the worker checks the public watch page for the video ID, title, duration, rating,
 visibility indicators and livestream status. A missing or blocked page can prevent
 fallback. Explicitly restricted videos are rejected. When no direct English
 captions are usable, the worker sends the canonical public URL to Supadata once

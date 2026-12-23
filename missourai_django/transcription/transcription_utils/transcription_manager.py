@@ -828,7 +828,8 @@ class TranscriptionManager:
             blocked = True
             errors.append(str(exc))
             self.retrieval_errors = errors
-            info = source.retrieve("page", canonical)
+            operation = "youtube_api" if settings.YOUTUBE_DATA_API_KEY else "page"
+            info = source.retrieve(operation, canonical)
         if info.get("id") != video_id:
             raise SourceError("The retrieved video does not match the submitted URL.")
         validate_video_metadata(info, settings.YOUTUBE_MAX_DURATION_SECONDS)

@@ -83,7 +83,7 @@ class LiveDeliveryBillingTests(TestCase):
         def blocked(source, operation, *args):
             if operation == "metadata":
                 raise RetrievalBlocked("YouTube requires verification from this server.")
-            self.assertIn(operation, ("page", "supadata"))
+            self.assertIn(operation, ("page", "youtube_api", "supadata"))
             return original(source, operation, *args)
 
         with patch.object(YouTubeSource, "retrieve", blocked):
