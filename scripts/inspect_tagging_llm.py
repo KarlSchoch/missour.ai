@@ -24,7 +24,7 @@ def main() -> None:
     # os.environ.setdefault("OPENAI_API_KEY", api_key)
 
     llm = init_chat_model(
-        "gpt-4.1-mini",
+        os.getenv("TAGGING_MODEL", "gpt-6-luna"),
         model_provider="openai",
     ).with_structured_output(Classification)
 
