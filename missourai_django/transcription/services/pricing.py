@@ -84,6 +84,7 @@ def _pricing_snapshot(model_price, task_pricing):
             model_price.output_rate_per_million
         ),
         "rate_per_minute": _decimal_string(model_price.rate_per_minute),
+        "rate_per_credit": _decimal_string(model_price.rate_per_credit),
         "multiplier": str(task_pricing.multiplier),
     }
 
@@ -342,6 +343,38 @@ def complete_token_event(
             }
         },
     )
+    event.save()
+    return event
+
+
+@transaction.atomic
+def record_supadata_credits(usage_event, data, *, confirmed=False):
+    """Record provider evidence, deferring all customer charges to delivery."""
+    event = _lock_transitionable_event(usage_event)
+    if event.billing_unit != "credits" or event.provider != "supadata" or not event.transcription_attempt_id:
+        raise UsageEventLifecycleError("Expected Supadata transcription usage.")
+    if confirmed:
+        if (event.status != UsageEvent.Status.RECONCILIATION_REQUIRED or event.credits_used is not None
+                or event.transcription_attempt.processing_state != "delivered"
+                or event.transcription_attempt.billing_state != "reconciliation_required"):
+            raise UsageEventLifecycleError("Only delivered, unresolved credits can be confirmed.")
+    elif event.status != UsageEvent.Status.PENDING:
+        raise UsageEventLifecycleError("Supadata usage has already been recorded.")
+    credits = data.get("credits")
+    calculation = dict(event.calculation_details.get("calculation", {}))
+    if not confirmed:
+        event.provider_request_id = data.get("job_id", "")
+        calculation.update(source=data.get("source"), estimated_credits=data.get("estimate"))
+    event.provider_outcome = UsageEvent.ProviderOutcome.SUCCEEDED
+    if type(credits) is int and credits > 0:
+        event.credits_used = credits
+        rate = Decimal(event.calculation_details["pricing"]["rate_per_credit"])
+        event.base_cost = _quantize_cost(rate * credits)
+        event.status = UsageEvent.Status.AWAITING_DELIVERY
+        calculation.update(credits=credits, evidence="dashboard" if confirmed else "response_header")
+    else:
+        event.status = UsageEvent.Status.RECONCILIATION_REQUIRED
+    _merge_details(event, {"calculation": calculation})
     event.save()
     return event
 

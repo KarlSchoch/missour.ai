@@ -1,3 +1,8 @@
+from decimal import Decimal
+from django.core.management import call_command, CommandError
+from django.utils import timezone
+from transcription.services.pricing_administration import change_pricing, model_options_for_task
+from transcription.transcription_utils.supadata import youtube_transcript
 import json
 import os
 import subprocess
@@ -41,6 +46,29 @@ def track(lang="en", **extra):
 
 
 class SourceTests(SimpleTestCase):
+    @patch("transcription.transcription_utils.supadata.time.sleep")
+    @patch("transcription.transcription_utils.supadata._transcript_request")
+    def test_async_poll_never_replaces_estimate_with_zero_or_resubmits(self, request, sleep):
+        request.side_effect = [(202, {"jobId": "request-1"}, 26), (200, {"status": "active"}, 0),
+                               (200, {"status": "completed", "lang": "en", "content": [
+                                   {"offset": 0, "duration": 500, "text": "Welcome"}]}, 0)]
+        result = youtube_transcript(URL, 20)
+        self.assertEqual(result["estimate"], 26)
+        self.assertNotIn("credits", result)
+        self.assertIn("mode=auto", request.call_args_list[0].args[0])
+        self.assertEqual([c.args[0] for c in request.call_args_list[1:]], ["/request-1", "/request-1"])
+
+    @patch.dict(os.environ, {"SUPADATA_API": "test"})
+    @patch("transcription.transcription_utils.supadata.build_opener")
+    def test_native_header_uses_one_credit(self, opener):
+        response = opener.return_value.open.return_value.__enter__.return_value
+        response.status = 200
+        response.headers = {"x-billable-requests": "1"}
+        response.read.return_value = json.dumps({"lang": "en", "content": [
+            {"offset": 0, "duration": 100, "text": "Hello"}]})
+        result = youtube_transcript(URL, 20)
+        self.assertEqual((result["source"], result["credits"]), ("native", 1))
+
     @patch.dict(os.environ, {"YOUTUBE_DATA_API_KEY": "test-secret"})
     @patch("transcription.transcription_utils.youtube_api.read_response")
     def test_data_api_validates_archive_and_eligibility(self, read):
@@ -221,7 +249,7 @@ class ManagerSourceTests(SimpleTestCase):
     @patch.object(YouTubeSource, "retrieve")
     def test_data_api_skips_blocked_page_and_uses_supadata(self, retrieve):
         retrieve.side_effect = [RetrievalBlocked("blocked"), metadata(),
-                                {"events": [caption("English text")], "language": "en"}]
+                                {"events": [caption("English text")], "language": "en", "credits": 1}]
         result = TranscriptionManager(youtube_url=URL).process_source()
         self.assertEqual(result.provenance, "supadata_captions")
         self.assertEqual([c.args[0] for c in retrieve.call_args_list], ["metadata", "youtube_api", "supadata"])
@@ -264,6 +292,7 @@ class ManagerSourceTests(SimpleTestCase):
             self.assertFalse(output.exists())
             self.assertEqual(run.call_args.kwargs["timeout"], 1800)
 
+    @override_settings(SUPADATA_API="test")
     @patch("transcription.transcription_utils.transcription_manager.OpenAI")
     @patch("transcription.transcription_utils.transcription_manager.subprocess.run")
     @patch("transcription.transcription_utils.transcription_manager.YouTubeSource")
@@ -408,6 +437,126 @@ class YouTubeWorkflowTests(TestCase):
         self.assertEqual(task.apply_async.call_args.kwargs["args"][2], [topic.pk])
         self.assertEqual(TranscriptionBillingAttempt.objects.count(), 2)
 
+    @override_settings(SUPADATA_API="test")
+    @patch.object(YouTubeSource, "retrieve")
+    def test_generated_credit_pricing_and_duplicate_delivery(self, retrieve):
+        transcript, job, attempt = self.make_job()
+        prices, _ = model_options_for_task("transcription")
+        price = next(p for p in prices if p.provider == "supadata")
+        change_pricing("task", dict(task_type="transcription", model_price=price, activate_now=True,
+                                    effective_from=timezone.now(), multiplier=Decimal("2.5")), self.user)
+        retrieve.side_effect = [metadata(subtitles={"en": [track()]}), SourceError("blocked captions"),
+                                {"events": [caption("Text")], "language": "en", "source": "generated", "credits": 20}]
+        transcribe_youtube.run(job.pk, transcript.pk, [])
+        with self.assertRaises(Ignore):
+            transcribe_youtube.run(job.pk, transcript.pk, [])
+        self.assertEqual([c.args[0] for c in retrieve.call_args_list], ["metadata", "caption", "supadata"])
+        event = UsageEvent.objects.get()
+        self.assertEqual(event.provider, "supadata")
+        self.assertEqual(event.task_type, "transcription")
+        self.assertEqual(event.credits_used, 20)
+        self.assertEqual(event.base_cost, Decimal("0.1133333340"))
+        self.assertEqual(event.billed_cost, Decimal("0.2833333350"))
+        self.assertEqual(event.status, "succeeded")
+        self.assertEqual(event.transcript.provenance, "supadata_generated")
+
+    @override_settings(SUPADATA_API="test")
+    @patch.object(YouTubeSource, "retrieve")
+    def test_estimate_is_held_until_dashboard_confirmation(self, retrieve):
+        transcript, job, attempt = self.make_job()
+        retrieve.side_effect = [metadata(), {"events": [caption("Text")], "language": "en",
+                                            "job_id": "job-test", "estimate": 6, "source": "generated"}]
+        transcribe_youtube.run(job.pk, transcript.pk, [])
+        event = UsageEvent.objects.get()
+        self.assertEqual(event.transcript.source_status, "ready")
+        self.assertEqual(event.status, "reconciliation_required")
+        self.assertIsNone(event.billed_cost)
+        self.assertEqual(event.provider_request_id, "job-test")
+        call_command("reconcile_transcription_billing", attempt_id=attempt.pk, supadata_credits=4)
+        event.refresh_from_db()
+        self.assertEqual(event.credits_used, 4)
+        self.assertEqual(event.billed_cost, Decimal("0.0226666668") * event.multiplier)
+        with self.assertRaises(CommandError):
+            call_command("reconcile_transcription_billing", attempt_id=attempt.pk, supadata_credits=6)
+        self.assertEqual(retrieve.call_count, 2)
+
+    @override_settings(SUPADATA_API="test")
+    @patch.object(YouTubeSource, "retrieve")
+    def test_unusable_response_keeps_cost_but_never_bills(self, retrieve):
+        transcript, job, attempt = self.make_job()
+        retrieve.side_effect = [metadata(), {"credits": 1, "unusable": True}]
+        with self.assertRaises(SourceError):
+            transcribe_youtube.run(job.pk, transcript.pk, [])
+        event = UsageEvent.objects.get()
+        self.assertEqual(event.status, "not_billable")
+        self.assertEqual(event.base_cost, Decimal("0.0056666667"))
+        self.assertEqual(event.billed_cost, 0)
+
+    @override_settings(SUPADATA_API="test")
+    @patch.object(YouTubeSource, "retrieve")
+    def test_direct_captions_skip_supadata_and_usage(self, retrieve):
+        transcript, job, attempt = self.make_job()
+        retrieve.side_effect = [metadata(automatic_captions={"en": [track()]}),
+                                {"events": [caption("Free captions")]}]
+        transcribe_youtube.run(job.pk, transcript.pk, [])
+        self.assertEqual([c.args[0] for c in retrieve.call_args_list], ["metadata", "caption"])
+        attempt.refresh_from_db()
+        self.assertEqual(attempt.billing_state, "finalized")
+        self.assertFalse(UsageEvent.objects.exists())
+
+    @override_settings(SUPADATA_API="test")
+    @patch.object(YouTubeSource, "retrieve")
+    def test_provider_success_before_failed_save_never_charges(self, retrieve):
+        transcript, job, attempt = self.make_job()
+        retrieve.side_effect = [metadata(), {"events": [caption("Text")], "language": "en", "credits": 1}]
+
+        def fail_delivery(*args, **kwargs):
+            event = UsageEvent.objects.get()
+            self.assertEqual(event.status, "awaiting_delivery")
+            self.assertIsNone(event.billed_cost)
+            raise RuntimeError("Failed to save")
+
+        with patch("transcription.tasks.record_transcript_delivery", side_effect=fail_delivery):
+            with self.assertRaisesRegex(RuntimeError, "Failed to save"):
+                transcribe_youtube.run(job.pk, transcript.pk, [])
+        event = UsageEvent.objects.get()
+        self.assertEqual(event.status, "not_billable")
+        self.assertEqual(event.billed_cost, 0)
+        self.assertEqual(event.base_cost, Decimal("0.0056666667"))
+        self.assertEqual(event.transcript.transcript_text, "")
+
+    @override_settings(SUPADATA_API="test")
+    @patch.object(YouTubeSource, "retrieve")
+    def test_supadata_rate_change_preserves_historical_charge(self, retrieve):
+        transcript, job, attempt = self.make_job()
+        retrieve.side_effect = [metadata(), {"events": [caption("Text")], "language": "en", "credits": 1}]
+        transcribe_youtube.run(job.pk, transcript.pk, [])
+        event = UsageEvent.objects.get()
+        previous = event.billed_cost
+        changes = dict(provider="supadata", model_name="supadata-youtube", billing_unit="credits",
+                       currency="USD", rate_per_credit=Decimal("0.006"), effective_from=timezone.now(),
+                       activate_now=True)
+        price, closed, created, impacts, _ = change_pricing("model", changes, self.user)
+        self.assertEqual(created[0].multiplier, event.multiplier)
+        self.assertEqual(created[0].model_price_id, price.pk)
+        self.assertEqual(Decimal(impacts[0]["proposed_customer_pricing"]["rate_per_credit"]),
+                         Decimal("0.006") * event.multiplier)
+        event.refresh_from_db()
+        self.assertEqual(event.billed_cost, previous)
+        self.assertNotEqual(event.model_price_id, price.pk)
+
+    @override_settings(SUPADATA_API="test")
+    @patch.object(YouTubeSource, "retrieve")
+    def test_provider_failure_never_retries_as_paid_audio(self, retrieve):
+        transcript, job, attempt = self.make_job()
+        retrieve.side_effect = [metadata(), SourceError("quota")]
+        with self.assertRaisesRegex(SourceError, "quota"):
+            transcribe_youtube.run(job.pk, transcript.pk, [])
+        self.assertEqual([c.args[0] for c in retrieve.call_args_list], ["metadata", "supadata"])
+        event = UsageEvent.objects.get()
+        self.assertEqual(event.status, "failed")
+        self.assertEqual(event.billed_cost, 0)
+
     def make_job(self):
         transcript = Transcript.objects.create(created_by=self.user, name=VIDEO, video_id=VIDEO,
             source_url=URL, source_type="youtube")
@@ -421,7 +570,7 @@ class YouTubeWorkflowTests(TestCase):
     def test_supadata_delivery_after_block(self, retrieve):
         transcript, job, attempt = self.make_job()
         retrieve.side_effect = [RetrievalBlocked("verification"), metadata(),
-                                {"events": [caption("English text")], "language": "en"}]
+                                {"events": [caption("English text")], "language": "en", "credits": 1}]
         transcribe_youtube.run(job.pk, transcript.pk, [])
         self.assertEqual([c.args[0] for c in retrieve.call_args_list], ["metadata", "page", "supadata"])
         transcript.refresh_from_db()
@@ -431,7 +580,9 @@ class YouTubeWorkflowTests(TestCase):
         self.assertEqual(transcript.transcript_text, "English text")
         self.assertTrue(attempt.caption_delivery)
         self.assertEqual(attempt.billing_state, "finalized")
-        self.assertFalse(UsageEvent.objects.exists())
+        event = UsageEvent.objects.get()
+        self.assertEqual(event.credits_used, 1)
+        self.assertEqual(event.billed_cost, event.base_cost * event.multiplier)
 
     @patch("transcription.tasks.TaggingManager")
     @patch("transcription.tasks.TranscriptionManager")

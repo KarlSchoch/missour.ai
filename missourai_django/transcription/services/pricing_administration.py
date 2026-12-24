@@ -28,6 +28,7 @@ def _customer_pricing(price, multiplier):
         "cached_input_rate_per_million",
         "output_rate_per_million",
         "rate_per_minute",
+        "rate_per_credit",
     )
     return {
         "billing_unit": price.billing_unit,
@@ -65,14 +66,21 @@ def configured_models():
     }
 
 
+def required_unit(task, provider):
+    if task == "transcription":
+        return "credits" if provider == "supadata" else "audio_duration"
+    return "text_tokens"
+
+
 def model_options_for_task(task_type, at=None):
     """Return compatible model prices applicable to a task at one instant."""
     at = at or timezone.now()
     expected_unit = "audio_duration" if task_type == "transcription" else "text_tokens"
+    compatible = Q(provider="openai", billing_unit=expected_unit)
+    if task_type == "transcription":
+        compatible |= Q(provider="supadata", billing_unit="credits")
     prices = list(ModelPrice.objects.filter(
-        provider="openai",
-        currency="USD",
-        billing_unit=expected_unit,
+        compatible, currency="USD",
         effective_from__lte=at,
     ).filter(
         Q(effective_to__isnull=True) | Q(effective_to__gt=at)
@@ -106,13 +114,16 @@ def resolve_model_option(task_type, model_name, at):
 def readiness(at=None):
     at = at or timezone.now()
     rows = []
-    for task, model in configured_models().items():
-        row = {"task_type": task, "model_name": model, "ready": False}
+    configured = [(task, "openai", name) for task, name in configured_models().items()]
+    if settings.SUPADATA_API:
+        configured.append(("transcription", "supadata", "supadata-youtube"))
+    for task, provider, model in configured:
+        row = {"task_type": task, "provider": provider, "model_name": model, "ready": False}
         try:
-            price, pricing = resolve_pricing(task, "openai", model, at)
+            price, pricing = resolve_pricing(task, provider, model, at)
             price.full_clean()
             pricing.full_clean()
-            expected = "audio_duration" if task == "transcription" else "text_tokens"
+            expected = required_unit(task, provider)
             if price.billing_unit != expected:
                 raise ValidationError(f"{task} requires {expected} pricing.")
             row.update(
@@ -125,6 +136,7 @@ def readiness(at=None):
                 cached_input_rate_per_million=price.cached_input_rate_per_million,
                 output_rate_per_million=price.output_rate_per_million,
                 rate_per_minute=price.rate_per_minute,
+                rate_per_credit=price.rate_per_credit,
                 multiplier=pricing.multiplier,
             )
         except (PricingResolutionError, ValidationError) as exc:
@@ -185,7 +197,7 @@ def change_pricing(kind, data, user, *, preview=False, expected_fingerprint=None
         candidate.model_name = candidate.model_name.strip()
         if candidate.currency != "USD":
             raise ValidationError("Only USD is supported.")
-        if immediate and candidate.model_name not in configured_models().values():
+        if immediate and candidate.provider != "supadata" and candidate.model_name not in configured_models().values():
             active_models = ", ".join(sorted(set(configured_models().values())))
             raise ValidationError(
                 f"{candidate.model_name} is not currently configured for any task. "
@@ -204,9 +216,9 @@ def change_pricing(kind, data, user, *, preview=False, expected_fingerprint=None
             candidate.effective_to = price.effective_to
         if price.currency != "USD":
             raise ValidationError("Only USD is supported.")
-        if immediate and configured_models()[candidate.task_type] != price.model_name:
+        if immediate and price.provider != "supadata" and configured_models()[candidate.task_type] != price.model_name:
             raise ValidationError("Immediate activation requires the configured task model.")
-        expected = "audio_duration" if candidate.task_type == "transcription" else "text_tokens"
+        expected = required_unit(candidate.task_type, price.provider)
         if price.billing_unit != expected:
             raise ValidationError(f"This task requires {expected} pricing.")
     scope = model.objects.select_for_update().filter(**{
@@ -242,7 +254,7 @@ def change_pricing(kind, data, user, *, preview=False, expected_fingerprint=None
                 if task_price.effective_from >= start:
                     raise ValidationError("Existing future task pricing conflicts with this boundary.")
                 if task_price.effective_to is None or task_price.effective_to > start:
-                    expected_unit = "audio_duration" if task_price.task_type == "transcription" else "text_tokens"
+                    expected_unit = required_unit(task_price.task_type, candidate.provider)
                     if candidate.billing_unit != expected_unit:
                         raise ValidationError(
                             f"{task_price.task_type} requires {expected_unit} pricing; "

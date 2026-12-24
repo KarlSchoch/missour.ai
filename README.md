@@ -806,19 +806,91 @@ selected topics that still exist. A worker killed mid-job retains its durable cl
 review provider/usage evidence before manually resolving that job. This preserves
 the existing no-blind-retry policy around paid requests.
 
-Caption delivery is explicitly recorded on the billing attempt and can finalize
-with zero speech-to-text usage events. Audio keeps the existing delivery-gated
-usage accounting. Tagging runs only for selected topics; summaries remain separate
-user requests. No wallet checks or reservations are introduced.
+### Browser tests for transcription and billing
 
-### Optional Supadata caption fallback
+From the repo root on Ubuntu, use Docker Compose v2 to test this checkout
+before deploying the app. The first run builds Chromium and the application
+image. Run one suite at a time on a small droplet.
 
-Set `SUPADATA_API` in the worker's runtime environment to enable native captions.
-Leave it empty to disable. Rebuild both web and celery-worker for the new
-transcript source label. The production entrypoint runs migration
-`0025_supadata_captions` automatically.
+```bash
+bash scripts/test-billing.sh
+```
 
-Direct English captions still take priority. If yt-dlp cannot retrieve metadata,
+The nine regression cases use provider fixtures, a real browser, RabbitMQ,
+a Celery solo worker, FFmpeg, Django and the built frontend. They test the
+free path, metadata blocking, deduplication, generated captions, delivery
+timing, two failure paths, asynchronous reconciliation, a WAV upload and
+an administrator changing the multiplier. Deliberate failures produce
+worker error logs. Check the Playwright summary and command exit code.
+The script uses a separate Compose project, no published ports, a temporary
+database with seeded pricing, and no production mounts. It removes the test
+containers and their volumes on exit. Build images remain cached.
+
+To test the server's real outbound connection, use a public English video
+you are authorized to process. Pass its 11-character ID. For example:
+
+```bash
+bash scripts/test-billing.sh --live R9uABTqAKAE
+```
+
+This separate test reads `SUPADATA_API` and `YOUTUBE_DATA_API_KEY` from
+`.env` and `.env.prod`. It may spend real credits for the full video if
+Supadata generates a transcript. Use a short clip to limit cost. No real
+OpenAI requests run. The test reports free captions, confirmed Supadata
+usage or a charge held for reconciliation. It resubmits the same URL to
+verify reuse. A free result does not exercise the live Supadata service.
+The test cannot confirm dashboard credits for asynchronous jobs. All test
+records disappear when the suite exits. It does not exercise production
+accounts, production pricing, nginx or TLS.
+
+Local development without Docker uses the same regression cases with
+Celery's memory transport. Install the project's Poetry and frontend
+dependencies, FFmpeg and Chromium, then run these commands in `frontend`.
+
+```sh
+npx playwright install chromium
+npm run test:billing
+```
+
+### Supadata transcription pricing
+
+Free direct English captions take priority and create no paid usage.
+With `SUPADATA_API` set, eligible YouTube jobs without usable direct captions
+use one Supadata `mode=auto` request for an existing track or AI transcription. Only English results are
+delivered. The worker never retries submission or starts paid OpenAI audio after
+a Supadata error. Previously saved transcripts are reused. Without this key,
+direct captions remain free and the original audio fallback applies. Uploaded
+files always retain their existing duration pricing. Tagging and summary charges
+remain separate.
+
+Rebuild web and celery-worker. Apply migration `0026_supadata_credit_pricing`
+before starting new jobs. The migration seeds the Supadata model
+`supadata-youtube` with USD 0.0056666667 per credit ($17 / 3,000) and copies
+the current OpenAI transcription multiplier once (default 4 if unavailable).
+Use Pricing administration to supersede either the model rate or the
+Transcription task multiplier for this model independently. Each request
+snapshots both values before submission. A delivered transcript costs
+confirmed credits ? rate per credit ? multiplier. The provider normally counts
+one credit for native captions and two credits per generated minute.
+This is an allocation of plan costs, not a reconciliation of the subscription invoice.
+
+The worker uses the synchronous `x-billable-requests` header. A 202 response
+provides an estimate only. The worker polls the existing job and ignores
+zero-credit poll headers. For an estimate or missing credit count, the
+transcript remains available and billing stays in reconciliation. In Usage,
+look up the transcription attempt and provider request ID. Check final credits
+in the Supadata dashboard, then run the following with the verified values
+(example attempt 123 and 12 credits).
+
+```sh
+docker compose exec celery-worker /app/.venv/bin/python manage.py reconcile_transcription_billing --attempt-id 123 --supadata-credits 12
+```
+
+This does not call Supadata again. Failed delivery never charges the customer.
+Supadata can still consume credits on failed requests or worker timeouts.
+Check the provider dashboard before retrying an interrupted job.
+
+If yt-dlp cannot retrieve metadata,
 set `YOUTUBE_DATA_API_KEY` alongside `SUPADATA_API` to use the YouTube Data API
 v3 videos.list endpoint instead of the watch page. Enable that API in Google Cloud
 and restrict the key to it and the production worker's outbound IP. Recreate
@@ -827,12 +899,7 @@ API errors stop processing before spending Supadata credits.
 
 Without a Data API key, the worker checks the public watch page for the video ID, title, duration, rating,
 visibility indicators and livestream status. A missing or blocked page can prevent
-fallback. Explicitly restricted videos are rejected. When no direct English
-captions are usable, the worker sends the canonical public URL to Supadata once
-with `mode=native`. This can consume a provider credit. The returned default track
-must be English. No Supadata AI generation or automatic provider retries occur.
-If direct metadata worked, the existing audio path remains available after
-caption failures. Otherwise a failed fallback stops before speech-to-text.
+fallback. Explicitly restricted videos are rejected.
 
 To exercise the fallback in a test database, set `RUN_YOUTUBE_LIVE_TESTS=1`
 and `RUN_SUPADATA_LIVE_TESTS=1` and run

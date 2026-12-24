@@ -62,10 +62,10 @@ def run(args):
         from youtube_api import video_metadata
         return video_metadata(args.source.rsplit("=", 1)[1], args.socket_timeout)
     if args.operation in {"page", "supadata"}:
-        from supadata import native_captions, public_metadata
+        from supadata import youtube_transcript, public_metadata
         if args.operation == "page":
             return public_metadata(args.source, args.socket_timeout)
-        return native_captions(args.source, args.socket_timeout)
+        return youtube_transcript(args.source, args.socket_timeout)
     from yt_dlp import YoutubeDL
     options = {
         "quiet": True, "no_warnings": True, "noplaylist": True, "noprogress": True,

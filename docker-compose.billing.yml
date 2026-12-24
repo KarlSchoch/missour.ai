@@ -1,0 +1,43 @@
+# Isolated E2E stack. No published ports or application volumes.
+name: missour-billing-e2e
+services:
+  broker:
+    image: rabbitmq:3-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: billing
+      RABBITMQ_DEFAULT_PASS: fixture
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 10s
+      retries: 24
+  billing-app:
+    build:
+      context: .
+      target: runtime
+    entrypoint: ["/app/.venv/bin/python", "/app/scripts/billing-test-server.py"]
+    environment:
+      BILLING_DOCKER: "1"
+      BILLING_LIVE: ${BILLING_LIVE:-0}
+      SUPADATA_API: ${SUPADATA_API:-}
+      YOUTUBE_DATA_API_KEY: ${YOUTUBE_DATA_API_KEY:-}
+    depends_on:
+      broker:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/app/.venv/bin/python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8766/accounts/login/', timeout=4)"]
+      interval: 5s
+      timeout: 8s
+      retries: 36
+  browser:
+    build:
+      context: .
+      dockerfile: docker/billing-browser.Dockerfile
+    environment:
+      BILLING_DOCKER: "1"
+      BILLING_LIVE: ${BILLING_LIVE:-0}
+      BILLING_VIDEO_ID: ${BILLING_VIDEO_ID:-}
+    depends_on:
+      billing-app:
+        condition: service_healthy
+    shm_size: 512mb

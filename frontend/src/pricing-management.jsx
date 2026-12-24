@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react'
 
-const rates = ['input_rate_per_million', 'cached_input_rate_per_million', 'output_rate_per_million', 'rate_per_minute']
+const rates = ['input_rate_per_million', 'cached_input_rate_per_million', 'output_rate_per_million', 'rate_per_minute', 'rate_per_credit']
 const label = key => key.replaceAll('_', ' ')
 const initialForm = () => ({ kind: 'model', model_name: '', billing_unit: 'audio_duration', task_type: 'transcription', multiplier: '1', selected_supersedes: '', effective_from: new Date(Date.now() + 3600000).toISOString().slice(0, 16), effective_to: '', activate_now: false, ...Object.fromEntries(rates.map(key => [key, ''])) })
 const currency = (value, code = 'USD') => new Intl.NumberFormat(undefined, { style: 'currency', currency: code, minimumFractionDigits: 2, maximumFractionDigits: 10 }).format(Number(value))
@@ -8,6 +8,7 @@ const timestamp = value => value ? `${new Date(value).toLocaleString(undefined, 
 const modelOptionLabel = option => `${option.model_name}${option.configured_for_task ? ' (configured)' : ''}`
 
 function rateLines(row, factor = 1) {
+  if (row.billing_unit === 'credits') return `${currency(Number(row.rate_per_credit) * factor, row.currency)}/credit`
   if (row.billing_unit === 'audio_duration') return `${currency(Number(row.rate_per_minute) * factor, row.currency)}/minute`
   const values = [
     ['Input', row.input_rate_per_million],
@@ -178,7 +179,7 @@ export default function PricingManagement({ api, canView, canManage, onPermissio
           ...(!form.activate_now ? { effective_from: `${form.effective_from}:00Z` } : {}),
         }
         if (form.kind === 'model') {
-          Object.assign(payload, { provider: 'openai', currency: 'USD', model_name: form.model_name, billing_unit: form.billing_unit })
+          Object.assign(payload, { provider: form.billing_unit === 'credits' ? 'supadata' : 'openai', currency: 'USD', model_name: form.model_name, billing_unit: form.billing_unit })
           for (const key of rates) payload[key] = form[key] || null
         } else Object.assign(payload, { task_type: form.task_type, model_name: form.model_name, multiplier: form.multiplier })
       }
@@ -217,16 +218,16 @@ export default function PricingManagement({ api, canView, canManage, onPermissio
     <h3>Current pricing configuration</h3>
     <button type="button" disabled={busy || loading} onClick={() => { setError(''); setRevision(value => value + 1) }}>Refresh pricing</button>
     {loading ? <p role="status">Loading pricing…</p> : <div className="pricing-current"><table><thead><tr><th>Task</th><th>Model</th><th>Base pricing</th><th>Multiplier</th><th>Customer pricing</th><th>Status</th></tr></thead><tbody>
-      {readiness.map(row => <tr key={row.task_type}><td>{label(row.task_type)}</td><td>{row.model_name}</td><td className="pricing-lines">{pricingLines(row)}</td><td>{row.ready ? `${Number(row.multiplier)}×` : '—'}</td><td className="pricing-lines">{pricingLines(row, true)}</td><td><span className={row.ready ? 'pricing-status-ready' : 'pricing-status-error'}>{row.ready ? 'Ready' : 'Not ready'}</span>{!row.ready && <small>{row.error}</small>}</td></tr>)}
+      {readiness.map(row => <tr key={`${row.task_type}-${row.model_name}`}><td>{row.task_type === 'transcription' ? (row.billing_unit === 'credits' ? 'Transcription (YouTube)' : 'Transcription (file)') : label(row.task_type)}</td><td>{row.model_name}</td><td className="pricing-lines">{pricingLines(row)}</td><td>{row.ready ? `${Number(row.multiplier)}×` : '—'}</td><td className="pricing-lines">{pricingLines(row, true)}</td><td><span className={row.ready ? 'pricing-status-ready' : 'pricing-status-error'}>{row.ready ? 'Ready' : 'Not ready'}</span>{!row.ready && <small>{row.error}</small>}</td></tr>)}
     </tbody></table></div>}
     {canManage && <form onSubmit={submit}>
       <h3>Add or supersede pricing</h3>
       <fieldset disabled={busy} className="usage-filters">
         <label>Record type<select value={form.kind} onChange={event => { const kind = event.target.value; setForm({ ...initialForm(), kind }); setModelOptionsLoading(kind === 'task'); setModelOptionsLoaded(false); setModelOptionsError(''); setPreview(null); setConfirmed(false); setCandidateChoice(null); setError('') }}><option value="model">Model price</option><option value="task">Task multiplier</option></select></label>
         {form.kind === 'model' ? <>
-          <label>Model name<input required value={form.model_name} onChange={event => update('model_name', event.target.value)} /></label>
-          <label>Billing unit<select value={form.billing_unit} onChange={event => { update('billing_unit', event.target.value); for (const key of rates) update(key, '') }}><option value="audio_duration">Audio duration (per minute)</option><option value="text_tokens">Text tokens (per million)</option></select></label>
-          {(form.billing_unit === 'audio_duration' ? ['rate_per_minute'] : rates.slice(0, 3)).map(key => <label key={key}>{label(key)} (USD)<input type="number" step="any" min="0" required={key !== 'cached_input_rate_per_million'} value={form[key]} onChange={event => update(key, event.target.value)} /></label>)}
+          <label>Model name<input readOnly={form.billing_unit === 'credits'} required value={form.model_name} onChange={event => update('model_name', event.target.value)} /></label>
+          <label>Billing unit<select value={form.billing_unit} onChange={event => { update('billing_unit', event.target.value); if (event.target.value === 'credits') update('model_name', 'supadata-youtube'); else if (form.billing_unit === 'credits') update('model_name', ''); for (const key of rates) update(key, '') }}><option value="audio_duration">Audio duration (per minute)</option><option value="credits">Supadata YouTube (per credit)</option><option value="text_tokens">Text tokens (per million)</option></select></label>
+          {(form.billing_unit === 'audio_duration' ? ['rate_per_minute'] : form.billing_unit === 'credits' ? ['rate_per_credit'] : rates.slice(0, 3)).map(key => <label key={key}>{label(key)} (USD)<input type="number" step="any" min="0" required={key !== 'cached_input_rate_per_million'} value={form[key]} onChange={event => update(key, event.target.value)} /></label>)}
         </> : <>
           <label>Task<select value={form.task_type} onChange={event => { setForm(current => ({ ...current, task_type: event.target.value, model_name: '', selected_supersedes: '' })); setModelOptionsLoading(true); setModelOptionsLoaded(false); setModelOptionsError(''); setPreview(null); setCandidateChoice(null) }}>{['transcription', 'summary', 'tagging'].map(task => <option key={task}>{task}</option>)}</select></label>
           <label>Model<select required disabled={modelOptionsLoading || !modelOptions.length} value={form.model_name} onChange={event => update('model_name', event.target.value)}><option value="">{modelOptionsLoading ? 'Loading compatible models…' : 'Select a model'}</option>{modelOptions.map(option => <option key={option.id} value={option.model_name}>{modelOptionLabel(option)}</option>)}</select></label>

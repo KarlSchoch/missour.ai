@@ -95,7 +95,7 @@ function Report({ api, filters, privileged, users, onPermissionError }) {
         {summary.pricing_periods.map((row, index) => <tr key={index}>
           <td>{tasks[row.task_type]}<br />{row.provider} / {row.model_name}<br />{label(row.billing_unit)}</td>
           <td>Model: {date(row.model_price_effective_from)} – {date(row.model_price_effective_to)}<br />Task: {date(row.task_pricing_effective_from)} – {date(row.task_pricing_effective_to)}</td>
-          <td>{row.billing_unit === 'audio_duration' ? `${money(row.rate_per_minute, row.currency)} / minute` : <>Per million tokens:<br />Input: {money(row.input_rate_per_million, row.currency)}<br />Cached: {row.cached_input_rate_per_million == null ? 'Not configured' : money(row.cached_input_rate_per_million, row.currency)}<br />Output: {money(row.output_rate_per_million, row.currency)}</>}</td>
+          <td>{row.billing_unit === 'credits' ? `${money(row.rate_per_credit, row.currency)} / credit` : row.billing_unit === 'audio_duration' ? `${money(row.rate_per_minute, row.currency)} / minute` : <>Per million tokens:<br />Input: {money(row.input_rate_per_million, row.currency)}<br />Cached: {row.cached_input_rate_per_million == null ? 'Not configured' : money(row.cached_input_rate_per_million, row.currency)}<br />Output: {money(row.output_rate_per_million, row.currency)}</>}</td>
           <td>{Number(row.multiplier)}×</td><td>{row.event_count}</td><td>{money(row.base_cost, row.currency)}</td><td>{money(row.billed_cost, row.currency)}</td>
         </tr>)}
       </Table> : <p>No applied pricing periods for this selection.</p>}</>}
@@ -107,7 +107,7 @@ function Report({ api, filters, privileged, users, onPermissionError }) {
           <td><details><summary>Event #{event.id}</summary><dl>
             <dt>Source</dt><dd>{event.usage_source}</dd>
             {event.transcription_attempt_id != null && <><dt>Transcription attempt</dt><dd>{event.transcription_attempt_id}</dd><dt>Provider outcome</dt><dd>{label(event.provider_outcome)}</dd></>}
-            {event.billing_unit === 'audio_duration' ? <><dt>Audio seconds</dt><dd>{event.audio_duration_seconds ?? 'Unknown'}</dd></> : <><dt>Uncached input tokens</dt><dd>{event.input_tokens ?? 'Unknown'}</dd><dt>Cached input tokens</dt><dd>{event.cached_input_tokens ?? 'Unknown'}</dd><dt>Output tokens</dt><dd>{event.output_tokens ?? 'Unknown'}</dd></>}
+            {event.billing_unit === 'credits' ? <><dt>Transcript</dt><dd>{event.transcript_source === 'native' ? 'Existing captions' : event.transcript_source === 'generated' ? 'Generated' : 'Unknown'}</dd><dt>Supadata credits</dt><dd>{event.credits_used ?? (event.estimated_credits ? `${event.estimated_credits} estimated` : 'Awaiting confirmation')}</dd></> : event.billing_unit === 'audio_duration' ? <><dt>Audio seconds</dt><dd>{event.audio_duration_seconds ?? 'Unknown'}</dd></> : <><dt>Uncached input tokens</dt><dd>{event.input_tokens ?? 'Unknown'}</dd><dt>Cached input tokens</dt><dd>{event.cached_input_tokens ?? 'Unknown'}</dd><dt>Output tokens</dt><dd>{event.output_tokens ?? 'Unknown'}</dd></>}
             {privileged && <><dt>Base cost</dt><dd>{money(event.base_cost, event.currency)}</dd><dt>Multiplier</dt><dd>{Number(event.multiplier)}×</dd><dt>Provider request</dt><dd>{event.provider_request_id || 'Unavailable'}</dd></>}
             {['transcript_id', 'summary_id', 'tag_id', 'transcription_chunk_id'].filter(key => event[key] != null).map(key => <React.Fragment key={key}><dt>{label(key)}</dt><dd>{event[key]}</dd></React.Fragment>)}
           </dl></details></td>

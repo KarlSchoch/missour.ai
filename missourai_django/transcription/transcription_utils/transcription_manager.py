@@ -30,6 +30,7 @@ from transcription.services.model_calls import (
 )
 from transcription.services.pricing import (
     create_pending_usage_event,
+    record_supadata_credits,
     create_simulated_usage_event,
     mark_failed,
     mark_reconciliation_required,
@@ -819,13 +820,11 @@ class TranscriptionManager:
         self.progress("checking_captions")
         video_id, canonical = youtube_source(self.youtube_url)
         errors = []
-        blocked = False
         try:
             info = source.retrieve("metadata", canonical)
         except RetrievalBlocked as exc:
             if not settings.SUPADATA_API:
                 raise
-            blocked = True
             errors.append(str(exc))
             self.retrieval_errors = errors
             operation = "youtube_api" if settings.YOUTUBE_DATA_API_KEY else "page"
@@ -842,16 +841,8 @@ class TranscriptionManager:
             except (SourceError, TypeError, ValueError, AttributeError) as exc:
                 errors.append(str(exc) if isinstance(exc, SourceError) else "English captions were malformed.")
         if settings.SUPADATA_API:
-            try:
-                data = source.retrieve("supadata", canonical)
-                text, warnings = normalize_json3(data, info["duration"], settings.YOUTUBE_CAPTION_GAP_SECONDS)
-                return SourceResult(text, "supadata_captions", info.get("title") or "", info["duration"],
-                                    data["language"], warnings, errors)
-            except SourceError as exc:
-                # A blocked extractor cannot provide audio either.
-                if blocked:
-                    raise
-                errors.append(str(exc))
+            self.retrieval_errors = errors
+            return self._supadata_transcript(source, canonical, info, errors)
         errors = list(dict.fromkeys(errors)) or ["No usable original English caption track was available."]
         self.retrieval_errors = errors
         if self.model_name not in {"gpt-transcribe", "whisper-1"}:
@@ -870,6 +861,33 @@ class TranscriptionManager:
                 return SourceResult(text, "audio_transcription", info.get("title") or "", info["duration"], retrieval_errors=errors)
         finally:
             self._cleanup_normalized_audio()
+
+    def _supadata_transcript(self, source, canonical, info, errors):
+        event = None
+        if self.job_metric is not None:
+            attempt = TranscriptionBillingAttempt.objects.get(background_job_id=self.job_metric.background_job_id)
+            transcript = self.job_metric.transcript
+            try:
+                event = create_pending_usage_event(
+                    user=transcript.created_by, task_type="transcription", provider="supadata",
+                    model_name="supadata-youtube", transcript=transcript, transcription_attempt=attempt,
+                    idempotency_key=f"supadata:transcription:{attempt.pk}",
+                )
+            except PricingResolutionError as exc:
+                raise SourceError("Supadata transcription pricing is unavailable.") from exc
+        try:
+            data = source.retrieve("supadata", canonical)
+        except SourceError as exc:
+            if event is not None:
+                mark_failed(event, reason=str(exc))
+            raise
+        if event is not None:
+            record_supadata_credits(event, data)
+        if data.get("unusable"):
+            raise SourceError("Supadata returned no usable English transcript.")
+        text, warnings = normalize_json3(data, info["duration"], settings.YOUTUBE_CAPTION_GAP_SECONDS)
+        provenance = "supadata_generated" if data.get("source") == "generated" else "supadata_captions"
+        return SourceResult(text, provenance, info.get("title") or "", info["duration"], data["language"], warnings, errors)
 
     def _create_audio_transcript(self) -> str:
         chunks = self._build_chunk_ranges()

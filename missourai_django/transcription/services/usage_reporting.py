@@ -67,5 +67,5 @@ def get_applied_pricing_periods(events):
         'task_pricing__effective_from', 'task_pricing__effective_to',
         'model_price__input_rate_per_million',
         'model_price__cached_input_rate_per_million',
-        'model_price__output_rate_per_million', 'model_price__rate_per_minute',
+        'model_price__output_rate_per_million', 'model_price__rate_per_minute', 'model_price__rate_per_credit',
     )

@@ -67,10 +67,20 @@ def finalize_transcription_billing(attempt_id):
     if attempt.processing_state != "delivered":
         raise UsageEventLifecycleError("Billing requires a durably delivered transcript.")
     events = list(attempt.usage_events.select_for_update().order_by("pk"))
-    if attempt.caption_delivery and events:
+    supadata = attempt.transcript.provenance in {"supadata_captions", "supadata_generated"}
+    if supadata and (len(events) != 1 or events[0].billing_unit != "credits"):
+        raise UsageEventLifecycleError("Supadata delivery requires exactly one credit event.")
+    if not supadata and any(event.billing_unit == "credits" for event in events):
+        raise UsageEventLifecycleError("Credit usage requires Supadata delivery.")
+    if attempt.caption_delivery and not supadata and events:
         raise UsageEventLifecycleError("Caption delivery cannot contain speech-to-text usage.")
     if not events and not attempt.caption_delivery:
         raise UsageEventLifecycleError("Delivered attempt has no usage evidence.")
+    if supadata and not events[0].credits_used:
+        attempt.billing_state = "reconciliation_required"
+        attempt.error_message = "Confirm final credits in the Supadata dashboard."
+        attempt.save(update_fields=["billing_state", "error_message", "updated_at"])
+        return False
     for event in events:
         # Failed parent requests may have been recovered by splitting their
         # audio range. Successful assembly, not every request succeeding, is
@@ -80,7 +90,7 @@ def finalize_transcription_billing(attempt_id):
         if (
             event.status not in {UsageEvent.Status.AWAITING_DELIVERY, UsageEvent.Status.RECONCILIATION_REQUIRED}
             or event.base_cost is None
-            or event.audio_duration_seconds is None
+            or (not supadata and event.audio_duration_seconds is None)
             or event.provider_outcome != UsageEvent.ProviderOutcome.SUCCEEDED
         ):
             raise UsageEventLifecycleError(f"Usage event {event.pk} needs reconciliation.")
@@ -98,8 +108,7 @@ def finalize_transcription_billing(attempt_id):
 def try_finalize_transcription_billing(attempt_id):
     """Billing errors must never undo delivery or provoke another provider call."""
     try:
-        finalize_transcription_billing(attempt_id)
-        return True
+        return finalize_transcription_billing(attempt_id) is not False
     except Exception as exc:
         logger.exception("transcription_billing_reconciliation_required attempt_id=%s", attempt_id)
         try:

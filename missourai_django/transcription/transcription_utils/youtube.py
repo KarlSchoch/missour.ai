@@ -23,7 +23,7 @@ class YouTubeSource:
                    "--max-bytes", str(settings.YOUTUBE_MAX_DOWNLOAD_BYTES)]
         if directory:
             command += ["--directory", str(directory)]
-        timeout = (settings.YOUTUBE_DOWNLOAD_TIMEOUT_SECONDS if operation == "audio"
+        timeout = (settings.YOUTUBE_DOWNLOAD_TIMEOUT_SECONDS if operation in {"audio", "supadata"}
                    else settings.YOUTUBE_RETRIEVAL_TIMEOUT_SECONDS)
         # No whole-job retry. These attempts happen strictly before STT calls.
         env = os.environ.copy()

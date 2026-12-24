@@ -1,7 +1,8 @@
-"""Native captions only. Called in the time-limited source subprocess."""
+"""Supadata transcripts and credit evidence. Called in the time-limited source subprocess."""
 import json
 import os
 import re
+import time
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -10,7 +11,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 ERRORS = {
     "auth": "Supadata rejected the configured API key.",
     "quota": "Supadata's credit or request limit was reached.",
-    "missing": "Supadata found no native English captions. You can upload authorized audio instead.",
+    "missing": "Supadata returned no usable English transcript. You can upload authorized audio instead.",
     "pending": "Supadata has not finished retrieving captions. Please retry later.",
     "failed": "Supadata could not retrieve English captions.",
 }
@@ -29,6 +30,51 @@ def read_response(request, timeout, limit):
         if len(body) > limit:
             raise ValueError("failed")
         return body
+
+
+def _transcript_request(path, timeout):
+    request = Request("https://api.supadata.ai/v1/transcript" + path,
+                      headers={"x-api-key": os.environ["SUPADATA_API"]})
+    try:
+        with build_opener(NoRedirect()).open(request, timeout=timeout) as response:
+            if response.status not in (200, 202, 206):
+                raise ValueError("failed")
+            header = response.headers.get("x-billable-requests", "")
+            credits = int(header) if re.fullmatch(r"[1-9][0-9]{0,8}", header) else None
+            body = response.read(64 * 1024**2 + 1)
+            if len(body) > 64 * 1024**2:
+                raise ValueError("failed")
+            return response.status, json.loads(body), credits
+    except HTTPError as exc:
+        code = {401: "auth", 403: "auth", 402: "quota", 429: "quota", 404: "missing"}
+        raise ValueError(code.get(exc.code, "failed")) from None
+
+
+def youtube_transcript(url, timeout):
+    """Submit once. Polling never resubmits a potentially billable request."""
+    params = urlencode({"url": url, "mode": "auto", "text": "false"})
+    status, data, credits = _transcript_request("?" + params, max(timeout, 120))
+    evidence = {"credits": credits, "source": ("native" if credits == 1 else "generated") if credits else None}
+    if status == 202:
+        job_id = data.get("jobId")
+        if not isinstance(job_id, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,255}", job_id):
+            raise ValueError("failed")
+        evidence = {"estimate": credits, "job_id": job_id, "source": "native" if credits == 1 else "generated"}
+        for _ in range(300):
+            time.sleep(5)
+            _, data, _ = _transcript_request("/" + job_id, timeout)
+            if data.get("status") == "completed":
+                break
+            if data.get("status") not in ("queued", "active"):
+                raise ValueError("failed")
+        else:
+            raise ValueError("pending")
+    if data.get("source") in ("native", "generated"):
+        evidence["source"] = data["source"]
+    try:
+        return {**evidence, **caption_events(data)}
+    except (ValueError, TypeError, AttributeError):
+        return {**evidence, "unusable": True}
 
 
 def native_captions(url, timeout):

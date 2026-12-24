@@ -38,6 +38,7 @@ class ModelChange(ChangeFields):
     input_rate_per_million = serializers.DecimalField(max_digits=20, decimal_places=10, min_value=0, required=False, allow_null=True, default=None)
     cached_input_rate_per_million = serializers.DecimalField(max_digits=20, decimal_places=10, min_value=0, required=False, allow_null=True, default=None)
     output_rate_per_million = serializers.DecimalField(max_digits=20, decimal_places=10, min_value=0, required=False, allow_null=True, default=None)
+    rate_per_credit = serializers.DecimalField(max_digits=20, decimal_places=10, min_value=0, required=False, allow_null=True, default=None)
     rate_per_minute = serializers.DecimalField(max_digits=20, decimal_places=10, min_value=0, required=False, allow_null=True, default=None)
 
 
@@ -168,7 +169,7 @@ class PricingModelOptionsAPIView(APIView):
 
         def serialize(price):
             data = ModelPriceSerializer(price).data
-            data["configured_for_task"] = price.model_name == configured
+            data["configured_for_task"] = price.model_name == configured or price.provider == "supadata"
             return data
 
         return Response({

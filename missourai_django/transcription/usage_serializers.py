@@ -51,10 +51,13 @@ class AppliedPricingPeriodSerializer(MonthlyTaskTotalSerializer):
     input_rate_per_million = serializers.DecimalField(source='model_price__input_rate_per_million', max_digits=20, decimal_places=10, allow_null=True)
     cached_input_rate_per_million = serializers.DecimalField(source='model_price__cached_input_rate_per_million', max_digits=20, decimal_places=10, allow_null=True)
     output_rate_per_million = serializers.DecimalField(source='model_price__output_rate_per_million', max_digits=20, decimal_places=10, allow_null=True)
+    rate_per_credit = serializers.DecimalField(source='model_price__rate_per_credit', max_digits=20, decimal_places=10, allow_null=True)
     rate_per_minute = serializers.DecimalField(source='model_price__rate_per_minute', max_digits=20, decimal_places=10, allow_null=True)
 
 
 class UsageEventDetailSerializer(InternalFieldsMixin, serializers.ModelSerializer):
+    estimated_credits = serializers.IntegerField(source="calculation_details.calculation.estimated_credits", default=None)
+    transcript_source = serializers.CharField(source="calculation_details.calculation.source", default=None)
     internal_fields = ('base_cost', 'multiplier', 'model_price_id', 'task_pricing_id', 'provider_request_id')
 
     class Meta:
@@ -62,7 +65,7 @@ class UsageEventDetailSerializer(InternalFieldsMixin, serializers.ModelSerialize
         fields = (
             'id', 'user_id', 'task_type', 'provider', 'model_name', 'occurred_at',
             'status', 'billing_unit', 'usage_source', 'input_tokens',
-            'cached_input_tokens', 'output_tokens', 'audio_duration_seconds',
+            'cached_input_tokens', 'output_tokens', 'audio_duration_seconds', 'credits_used', 'estimated_credits', 'transcript_source',
             'base_cost', 'multiplier', 'billed_cost', 'currency', 'model_price_id',
             'task_pricing_id', 'provider_request_id', 'transcript_id', 'summary_id',
             'tag_id', 'transcription_chunk_id', 'transcription_attempt_id', 'provider_outcome',
@@ -79,7 +82,7 @@ class ModelPriceSerializer(serializers.ModelSerializer):
         model = ModelPrice
         fields = ('id', 'provider', 'model_name', 'billing_unit', 'currency',
                   'input_rate_per_million', 'cached_input_rate_per_million',
-                  'output_rate_per_million', 'rate_per_minute', 'effective_from',
+                  'output_rate_per_million', 'rate_per_minute', 'rate_per_credit', 'effective_from',
                   'effective_to', 'created_by_id', 'created_at')
 
 

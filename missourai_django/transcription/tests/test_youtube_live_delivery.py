@@ -93,7 +93,7 @@ class LiveDeliveryBillingTests(TestCase):
         self.assert_delivered(transcript)
         self.assertTrue(attempt.caption_delivery)
         self.assertEqual(attempt.billing_state, "finalized")
-        self.assertFalse(UsageEvent.objects.exists())
+        self.assertEqual(UsageEvent.objects.get().credits_used, 1)
         self.sdk.assert_not_called()
 
     def test_live_audio_delivers_and_finalizes_duration_charges(self):
