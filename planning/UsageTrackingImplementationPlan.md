@@ -1,8 +1,14 @@
 # Usage Tracking Implementation Plan
 
-This plan implements usage-based billing for transcription, summary generation, and tagging. It supports only `text_tokens` and `audio_duration` billing units, uses `gpt-transcribe` as the default transcription model, fails before any priced API call when pricing is missing or ambiguous, and exposes usage and pricing administration through a single Django/React page at `/usage/`.
+**Historical design.** This document records the initial rollout and its
+original examples. The application now supports credits in addition to tokens
+and duration. The Usage page is at `/transcription/usage/`. Summary and tagging
+default to GPT-6 Luna. The older model names, example readiness output and
+two-unit scope below describe the original plan.
 
-Test implementation is intentionally excluded from these to-dos. Creating and validating tests will be handled separately.
+For current procedures see [pricing administration](PricingAdministrationOperations.md),
+[transcription billing](TranscriptionBillingCurrentFlow.md) and
+[the test matrix](YouTubeLiveTests.md).
 
 ## PR Strategy and Tracking
 ### PR Strategy

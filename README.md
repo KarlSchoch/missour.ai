@@ -3,7 +3,7 @@
 Has separate environments for ML Experiments and Web Application. Changes in ML experiments do not affect the production web app environment.
 
 - The ML environment is pinned to Python 3.11.6 via Pyenv and Poetry.
-- The web application runs on Python 3.11.x inside Docker images.
+- The web application runs on Python 3.12 inside Docker images.
 
 ## Prerequisites
 
@@ -16,12 +16,12 @@ Make sure you have the following tools installed:
 Get OpenAI API Key and store in `.env` file as `OPENAI_API_KEY` (ensure that this is in your `.gitignore`!)
 
 ## Web Application
-UI contributors: read [Frontend implementation and browser validation](planning/FrontendImplementationGuide.md).
-Run `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-ui.ps1` for
-desktop/mobile layout and screenshot checks. `scripts/test-all.ps1` includes these
-checks alongside frontend, backend and opt-in live YouTube tests.
 
-Pricing operators: see [Pricing administration and model-change procedures](planning/PricingAdministrationOperations.md) for the usage-page workflow, confirmation API, and production startup validation.
+- [Transcription sources and delivery diagram](planning/TranscriptionBillingCurrentFlow.md)
+- [Billing records and reconciliation](planning/TranscriptionBillingImplementationNotes.md)
+- [Pricing administration, deployment and startup recovery](planning/PricingAdministrationOperations.md)
+- [Billing regression and live YouTube tests](planning/YouTubeLiveTests.md)
+- [Frontend implementation and layout tests](planning/FrontendImplementationGuide.md)
 
 The web application combines a Django backend that exposes APIs and serves the HTML shell with a React frontend built with Vite. Django runs inside a container, while Vite handles hot-reload and asset delivery during development.
 
@@ -51,14 +51,14 @@ The web application combines a Django backend that exposes APIs and serves the H
    - `cp .env.dev.example .env.dev`
    - Set `SECRET_KEY`, `OPENAI_API_KEY`, and the other secrets in `.env`.
    - Keep development behavior, model selection, and concurrency settings in `.env.dev`.
-   - `MODEL_ENV=dev` prevents external model calls. Change it deliberately to `test` or `prod` only when real calls are intended.
+   - `MODEL_ENV=dev` simulates OpenAI calls. YouTube retrieval can still use Google quota and Supadata credits. Set `SUPADATA_API=` in `.env.dev` to disable inherited Supadata credentials.
    - Recreate the containers after changing either environment file by adding `--force-recreate` to the `docker compose up` command.
 2) Start dev stack with hot reload (Django + Vite):  
    `docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build`  
    - Binds the whole repo into the container for live code/template changes.  
    - Runs Django `runserver` on 8000 and Vite dev server on 5173.  
    - `DJANGO_VITE_DEV=true` ensures HMR; APIs are proxied via the dev server.
-3) Stop with `docker compose down` (add `-v` if you want to drop the dev SQLite/media data).
+3) Stop with `docker compose -f docker-compose.yml -f docker-compose.dev.yml down`. The host database and media files persist.
 4) Dependencies and volumes (dev):
    - Python deps (`pyproject.toml`/`poetry.lock`): restart the dev container; the dev entrypoint runs `poetry install` on startup. If the venv gets stale, remove the `venv` volume.
    - System deps or Dockerfile changes: rebuild with `docker compose -f docker-compose.dev.yml up --build`.
@@ -66,10 +66,13 @@ The web application combines a Django backend that exposes APIs and serves the H
 
 **Production**
 - Create `.env` from `.env.example` for secrets and host-specific values, and create `.env.prod` from `.env.prod.example` for production runtime and model settings.
+- Set `SUPADATA_API` in `.env` to enable paid YouTube fallback. Set `YOUTUBE_DATA_API_KEY` for alternate eligibility checks when the worker cannot fetch direct metadata. If restricting the Google key by IP, use the worker's public outbound address. Keep credentials out of Git.
+- Check existing `.env.prod` overrides. The defaults are `TRANSCRIPTION_MODEL=gpt-transcribe`, `SUMMARY_MODEL=gpt-6-luna` and `TAGGING_MODEL=gpt-6-luna`.
 - After migrations run, assign users who need organization-wide usage access to the `Usage Viewers` Django group. Assign users who maintain model and task pricing to `Usage Pricing Managers`. These groups are intentionally independent; superusers receive both permissions through Django automatically.
 - Build and run the app behind Nginx (HTTPS, clean URLs):  
-  `docker compose up --build`
-  - Runs `manage.py migrate` on startup, then uvicorn serving ASGI (internally on `web:8000`).  
+  `docker compose up -d --build`
+  - Web runs migrations and `validate_usage_pricing` before serving requests. The worker waits for web health. Check `docker compose ps` and `docker compose logs --tail=100 web celery-worker`.
+  - If startup stops after migration 0026 with Luna pricing missing, follow the [migration 0027 recovery steps](planning/PricingAdministrationOperations.md) before changing database records.
   - Nginx terminates TLS and proxies requests to the Django container.  
   - `missourai_django/db.sqlite3` and `missourai_django/media` are bind-mounted for persistence.
   - Production logs are bind-mounted under `logs/` so they survive `docker compose down`: Django web-process logs are in `logs/web/transcription.log`, Celery transcription warnings and errors are in `logs/celery/transcription.log`, Nginx access/error logs are in `logs/nginx/`, and Certbot logs are in `logs/certbot/`. Transcription performance metrics are stored in the database rather than these operational log files.
@@ -103,7 +106,7 @@ Recreate web and Celery after changing environment settings or worker code; Cele
 docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --force-recreate web celery-worker
 ```
 
-Allow active jobs to finish before recreating workers. `MODEL_ENV=dev` simulates provider calls; `MODEL_ENV=test` and `prod` make real calls for the other chunks and can incur provider costs even when the overall attempt is nonbillable.
+Allow active jobs to finish before recreating workers. `MODEL_ENV=dev` simulates OpenAI audio calls. `MODEL_ENV=test` and `prod` make real calls for the other chunks and can incur provider costs even when the overall attempt is nonbillable.
 
 The background-job toast polls every three seconds and updates with the currently active chunk indices. Concurrent processing may show multiple indices, and fast chunks may finish between polls. Failure toasts stay visible until dismissed; completion toasts link to the transcript. Durable delivery/failure records supplement Celery result status. Historical terminal jobs older than 15 minutes are not replayed unless their processing was previously observed in this browser.
 
@@ -123,12 +126,20 @@ After deploying this settings change, let active jobs finish and restart both we
 - _Language Model Mocking_: Since this project requires reaching out to external APIs, we mock these API calls to avoid incurring charges from third party model providers.
 
 ### Data Model/Schema
+
+The diagram covers transcript content. The [billing lifecycle](planning/TranscriptionBillingImplementationNotes.md) explains how background jobs, attempts and usage events relate to each transcript.
+
 ```mermaid
    classDiagram
    class Transcript {
       +id: AutoField (PK)
       +name: CharField(255)
       +transcript_text: TextField(default="")
+      +source_type: CharField
+      +source_url: URLField
+      +source_status: CharField
+      +source_duration_seconds: FloatField
+      +source_warnings: JSONField
       +created_at: DateTime(auto_now_add)
    }
 
@@ -175,46 +186,22 @@ After deploying this settings change, let active jobs finish and restart both we
 - **Dev traffic proxies through Django.** The Vite dev server proxies `'/api'` to `http://localhost:8000/` to reuse Django's session and CSRF cookies while developing React apps (`frontend/vite.config.js` -> `server.proxy`).
 - **Initial payloads come from Django views.** Each page view returns an `initial_payload` dictionary that gets serialized with `{{ initial_payload|json_script:"initial-payload" }}` and can be read by React via `document.getElementById('initial-payload')`.  This `initial_payload ` is generated from the view
 - **CSRF stays consistent across fetches.** Frontend code imports `getCsrfToken` from `frontend/src/utils/csrf.js`, ensuring POST/PUT/PATCH requests include the same `csrftoken` cookie Django issued.
-- **Model Environment**: Since this project relies upon calls to external APIs, manager classes centralize the AI functionality and make it possible to bypass paid calls in development. Set `MODEL_ENV` in `.env.dev` or `.env.prod`: `dev` uses mocked responses, while `test` and `prod` make external calls. Active models are also configured in those runtime files through `TRANSCRIPTION_MODEL`, `SUMMARY_MODEL`, and `TAGGING_MODEL`. Django exposes these values through settings, and the transcription, summary, and tagging managers use them unless an explicit model is supplied by a caller.
+- **Model environment** controls OpenAI calls. `dev` simulates them, while `test` and `prod` use real providers. Supadata is enabled separately through `SUPADATA_API`. Keep runtime model selections aligned with [effective pricing](planning/PricingAdministrationOperations.md).
 - **Celery separates long-running work from page requests.** Django queues work through RabbitMQ using `CELERY_BROKER_URL`, and Celery stores task state/results in the Django database because `CELERY_RESULT_BACKEND = "django-db"` and `django_celery_results` is installed.
 
 ### Long Running Tasks
-This application has a number of long running tasks, most notably transcribing an audio file.  In order for this to not impact the performance of the application that users experience, we have begun to work on moving those tasks out of Django's Request/Response cycle and into Celery.  This section of the documentation provides an overview of the process and should serve as guidance for transitioning long-running tasks within the application into Celery going forward (currently only the **Upload Audio**/**Transcription Manager** utilizes Celery)
 
-```mermaid
-flowchart TB
-   subgraph frontend
-      some_component["some_component"]
-      subgraph base_html["base.html"]
-         background_job_notifications['src/background-job-notifications.jsx']
-         background_job_notifications-->backgroundjob_list
-      end
-   end
-   some_component-->some_view
-   subgraph backend
-      subgraph apis
-         backgroundjob_list["api:backgroundjob-list"]
-      end
-      subgraph views["views.py"]
-         subgraph some_view["some_view(request)"]
-            some_long_running_task_apply_async["some_long_running_task.apply_async()"]
-         end
-      end
-      subgraph tasks["tasks.py"]
-         some_long_running_task["some_long_running_task"]
-      end
-      some_long_running_task-.|"import"|.->views
-   end
-   RabbitMQ
-   some_long_running_task_apply_async--|"Sends message"|-->RabbitMQ
-   CeleryWorker["Celery Worker"]
-   subgraph Database
-      celery_results_tables["Celery Results Tables"]
-      application_data_tables[""]
-   end
-   CeleryWorker-->celery_results_tables
-   CeleryWorker-->application_data_tables
-```
+Django creates a transcript, background job and billing attempt for new
+transcription work. RabbitMQ delivers the task to Celery. The worker
+processes the source and saves the transcript before any customer charge.
+The [flow diagrams](planning/TranscriptionBillingCurrentFlow.md) cover
+free captions, billed audio, asynchronous credits and failed saves.
+
+| Task | Responsibility |
+| --- | --- |
+| `transcribe_uploaded_audio` | Read shared media and transcribe audio chunks. |
+| `transcribe_youtube` | Verify eligibility, retrieve captions or process the fallback, then deliver text. |
+| `tag_saved_transcript` | Apply additional topics to existing text without a new transcription. |
 
 #### Core Components
 ##### RabbitMQ
@@ -247,71 +234,21 @@ Users are provided with Mantine UI toast notifcations when background jobs are s
 
 In order to ensure that notifications are visible across the entire application (i.e. a user can receive a notification that their audio file has been transcribed while looking at the summaries for another transcript), the `BackgroundJobNotifications` component is mounted within the [`base.html` template](./missourai_django/transcription/templates/transcription/base.html) that acts as the parent for all other Django templates, custom JavaScript, etc.  If you were to put it *lower* within the tree, you would have to remount the `BackgroundJobNotifications` component everywhere that you want it to be visible.
 
-#### Process
-Within this section, we go over the "processes" for long running tasks within this application, I have broken up the "Process" section into two different components: Development and Operational.
+#### Dispatching a task
 
-The rationale for this is that we need to not only succinctly provide developers the information they need to utilize Celery for executing long running within the expectations of this application, but also provide them with an understanding of the process works behind the scenes
+Assign the Celery task ID when creating the `BackgroundJob`. Pass that same
+ID to `apply_async(task_id=...)` so the status API can look up the result.
+When creating records inside a transaction, use `transaction.on_commit`
+to dispatch after the worker can read them. See `submit_youtube` in
+[views.py](missourai_django/transcription/views.py) for the submission pattern.
 
-##### Development
-###### Step 1. Define Task
-For any long running tasks that are naturally grouped together like transcribing an audio file, developers should first go into [`tasks.py`](./missourai_django/transcription/tasks.py) and write the logic for that task as if you were in a view.
+#### Tracking failures
 
-The key nuance to note here is the `@shared_task` decorator that you should use instead of the `@app.task` decorator.  The `@shared_task` decorator allows for greater import flexibility when compared to `@app.task`, and while that does not currently matter since we are only using the `transcription` application within our larger `missourai_django` project, it provides more flexibility going forward in case we want to use some of these tasks within another application.
-
-###### Step 2. Decide on User Routing
-This is important to consider because it has implications on when to create the database object that your Celery task interacts with.
-
-If you are planning on sending a user to a generic page that is independent of the DB object the task is operating on (e.g. you want to send them to `/transcripts` while the job completes), you can create the database object within the Celery Task.
-
-If instead, you want to send them to a page related to the database object the task is geenrating (e.g. you want to send them to the `view_transcripts` page for the Transcript that the Celery task is creating), then you will need to create the transcript object PRIOR TO running the Celery Task and likely add placeholder value(s).  You can see an example of how this is implemented and how it provides necessary information to the next two steps (Creating the `BackgroundJob` instance and Invoking the Task) within the [`upload_audio` view from `views.py`](./missourai_django/transcription/views.py).
-
-```python
-transcript = Transcript.objects.create(
-      name=name,
-      transcript_text=TRANSCRIPTION_PENDING_TEXT,
-      created_by=request.user,
-)
-task_id = celery_uuid()
-job = BackgroundJob.objects.create(
-      created_by=request.user,
-      task_id=task_id,
-      kind=BackgroundJob.Kind.TRANSCRIPTION,
-      label=f"Transcribe {name}",
-      related_object_id=transcript.id,
-)
-
-transcribe_uploaded_audio.apply_async(
-      args=[
-         job.id,
-         upload_storage_name,
-         transcript.id,
-         [topic.id for topic in selected_topics],
-      ],
-      task_id=task_id,
-)
-```
-
-###### Step 3. Create BackgroundJob Instance
-Still within [`views.py`](./missourai_django/transcription/views.py), create an instance of the `BackgroundJob` model that will hold the relevant information about a job.
-
-One important consideration for the `BackgroundJob` instance is that since it is the expected location to store error data within your application, even though you are creating the instance of the model within `views.py`, you should ensure to store any error data from a failed job within the `tasks.py` file's task definition.
-
-###### Step 4. Invoke Task
-Now you can invoke the task, which we recommend doing with `.apply_async()` as opposed to `.delay()`.  The reason for this is because we are using `BackgroundJob`'s `task_id` attribute to look up the status of the Celery Task from the `CELERY_RESULT_BACKEND` (see `BackgroundJobViewSet.list()`'s call to `AsyncResult()` within [`api_views.py`](./missourai_django/transcription/api_views.py)), and `.apply_async()` provides us the ability to specify a `task_id` for when the job is enqued that is not available within `.delay()`.  This allows us to ensure that the services have a common identifier that they can use to communicate.
-
-###### Step 5. Route User
-
-
-##### Operational
-(Complete the mermaid diagram)
-1. Define Task
-
-2. Invoke Task
-
-#### Error Visibility
-Currently, we provide some feedback on errors within the `BackgroundJob` model through its `error_message` attribute.
-
-An important future improvement, however, is to provide 
+Use the job ID and Celery task ID to correlate the notification with worker
+logs. Check the billing attempt and usage events before retrying interrupted
+work. A delivered transcript can still be awaiting final credits. Follow the
+[reconciliation procedure](planning/TranscriptionBillingImplementationNotes.md)
+to resolve the existing attempt without submitting another paid request.
 
 ### Nginx + Certbot
 - The production compose file includes Nginx and Certbot containers with shared volumes for `/etc/letsencrypt` and the webroot challenge.
@@ -764,30 +701,27 @@ to compare the personal view. Select an older unseeded month for the empty state
 
 ## YouTube transcripts
 
-The **YouTube Transcript** navigation entry accepts individual public YouTube
-videos and available, completed livestream archives up to eight hours long.
-Users must confirm authorization to process the content. Playlists, active or
-upcoming streams, private/account-restricted videos, and age-restricted videos
-are rejected. The application does not use YouTube accounts or the Data API.
+Open **Ingest Artifact**, choose **YouTube URL** and confirm authorization.
+The [submission view](./missourai_django/transcription/views.py) accepts
+individual public videos and completed livestream archives up to eight hours.
+Playlists, active or upcoming streams, private, age-restricted and other
+account-restricted videos are excluded.
 
-`TranscriptionManager` orchestrates metadata, original English captions, and
-audio fallback through focused helpers in `transcription_utils`. Creator captions
-are tried before automatic captions; machine-translated tracks are excluded.
-JSON3 caption timing and append events are normalized into plain text. Empty,
-malformed, or inaccessible English captions trigger audio fallback. Caption gaps
-over five minutes produce visible warnings, since gaps can represent recesses;
-they do not automatically trigger paid transcription. These heuristics require
-calibration on representative hearings and cannot establish complete speech
-coverage without examining audio.
-
-Audio-only downloads converge on the same FFmpeg normalization, chunk extraction,
-and transcription implementation as uploaded media. YouTube audio requires a
-model that reports detected input languages: `gpt-transcribe` (the default), or
-`whisper-1` with verbose output. Each chunk must report English; missing/uncertain
-language or any reported non-English language causes rejection before delivery.
-No translation endpoint or forced-English language hint is used. Language
-detection remains model-based and needs mixed-language/live-worker validation.
-`MODEL_ENV=dev` simulates speech-to-text and intentionally skips language validation.
+1. The worker checks metadata with yt-dlp. If extraction is blocked and
+   Supadata is enabled, it checks eligibility with the YouTube Data API
+   (`YOUTUBE_DATA_API_KEY`) or the public watch page when no key is set.
+   Explicit restrictions or unverifiable eligibility stop processing.
+   A successful standalone Supadata request does not establish eligibility.
+2. The worker prefers free English creator captions, then automatic captions.
+   It skips translated tracks, normalizes JSON3 events and warns about gaps
+   over five minutes. A gap alone does not trigger a paid request.
+3. With no usable direct captions, a configured Supadata integration requests
+   English text in `auto` mode. The worker polls asynchronous jobs and stops
+   on provider failure to avoid a second paid transcription.
+4. With Supadata disabled and direct metadata verified, missing captions
+   trigger audio download. FFmpeg and chunk processing are shared with uploads.
+   Each real YouTube audio chunk must report English. Development simulation
+   skips this check.
 
 Views own authorization, ownership, deduplication, and enqueueing. Celery tasks
 own durable delivery, billing, progress persistence, and optional tagging. Retrieval
@@ -808,112 +742,26 @@ the existing no-blind-retry policy around paid requests.
 
 ### Browser tests for transcription and billing
 
-From the repo root on Ubuntu, use Docker Compose v2 to test this checkout
-before deploying the app. The first run builds Chromium and the application
-image. Run one suite at a time on a small droplet.
-
-```bash
-bash scripts/test-billing.sh
-```
-
-The nine regression cases use provider fixtures, a real browser, RabbitMQ,
-a Celery solo worker, FFmpeg, Django and the built frontend. They test the
-free path, metadata blocking, deduplication, generated captions, delivery
-timing, two failure paths, asynchronous reconciliation, a WAV upload and
-an administrator changing the multiplier. Deliberate failures produce
-worker error logs. Check the Playwright summary and command exit code.
-The script uses a separate Compose project, no published ports, a temporary
-database with seeded pricing, and no production mounts. It removes the test
-containers and their volumes on exit. Build images remain cached.
-
-To test the server's real outbound connection, use a public English video
-you are authorized to process. Pass its 11-character ID. For example:
-
-```bash
-bash scripts/test-billing.sh --live R9uABTqAKAE
-```
-
-This separate test reads `SUPADATA_API` and `YOUTUBE_DATA_API_KEY` from
-`.env` and `.env.prod`. It may spend real credits for the full video if
-Supadata generates a transcript. Use a short clip to limit cost. No real
-OpenAI requests run. The test reports free captions, confirmed Supadata
-usage or a charge held for reconciliation. It resubmits the same URL to
-verify reuse. A free result does not exercise the live Supadata service.
-The test cannot confirm dashboard credits for asynchronous jobs. All test
-records disappear when the suite exits. It does not exercise production
-accounts, production pricing, nginx or TLS.
-
-Local development without Docker uses the same regression cases with
-Celery's memory transport. Install the project's Poetry and frontend
-dependencies, FFmpeg and Chromium, then run these commands in `frontend`.
-
-```sh
-npx playwright install chromium
-npm run test:billing
-```
+Run `bash scripts/test-billing.sh` from the repository root for nine Playwright
+cases with real RabbitMQ and controlled providers. This suite runs separately
+from `scripts/test-all.ps1`. For a live check, use an authorized short video
+with `bash scripts/test-billing.sh --live VIDEO_ID`. **Each live run can spend
+Supadata credits and Google quota.** See the [test guide](planning/YouTubeLiveTests.md)
+for prerequisites and how to interpret the result.
 
 ### Supadata transcription pricing
 
-Free direct English captions take priority and create no paid usage.
-With `SUPADATA_API` set, eligible YouTube jobs without usable direct captions
-use one Supadata `mode=auto` request for an existing track or AI transcription. Only English results are
-delivered. The worker never retries submission or starts paid OpenAI audio after
-a Supadata error. Previously saved transcripts are reused. Without this key,
-direct captions remain free and the original audio fallback applies. Uploaded
-files always retain their existing duration pricing. Tagging and summary charges
-remain separate.
+Uploads and YouTube use the same transcription task. Direct captions are
+free. Audio uses submitted duration times the OpenAI rate and multiplier.
+Supadata uses confirmed credits times the effective credit price and
+multiplier. The seeded price is $17 / 3,000 credits. Budget one credit for
+existing captions or two per minute for generation. Estimates never finalize
+a charge. See [billing examples and recovery](planning/TranscriptionBillingImplementationNotes.md).
 
-Rebuild web and celery-worker. Apply migration `0026_supadata_credit_pricing`
-before starting new jobs. The migration seeds the Supadata model
-`supadata-youtube` with USD 0.0056666667 per credit ($17 / 3,000) and copies
-the current OpenAI transcription multiplier once (default 4 if unavailable).
-Use Pricing administration to supersede either the model rate or the
-Transcription task multiplier for this model independently. Each request
-snapshots both values before submission. A delivered transcript costs
-confirmed credits ? rate per credit ? multiplier. The provider normally counts
-one credit for native captions and two credits per generated minute.
-This is an allocation of plan costs, not a reconciliation of the subscription invoice.
+### YouTube runtime settings
 
-The worker uses the synchronous `x-billable-requests` header. A 202 response
-provides an estimate only. The worker polls the existing job and ignores
-zero-credit poll headers. For an estimate or missing credit count, the
-transcript remains available and billing stays in reconciliation. In Usage,
-look up the transcription attempt and provider request ID. Check final credits
-in the Supadata dashboard, then run the following with the verified values
-(example attempt 123 and 12 credits).
-
-```sh
-docker compose exec celery-worker /app/.venv/bin/python manage.py reconcile_transcription_billing --attempt-id 123 --supadata-credits 12
-```
-
-This does not call Supadata again. Failed delivery never charges the customer.
-Supadata can still consume credits on failed requests or worker timeouts.
-Check the provider dashboard before retrying an interrupted job.
-
-If yt-dlp cannot retrieve metadata,
-set `YOUTUBE_DATA_API_KEY` alongside `SUPADATA_API` to use the YouTube Data API
-v3 videos.list endpoint instead of the watch page. Enable that API in Google Cloud
-and restrict the key to it and the production worker's outbound IP. Recreate
-celery-worker after changing its environment. No Google login or OAuth is required.
-API errors stop processing before spending Supadata credits.
-
-Without a Data API key, the worker checks the public watch page for the video ID, title, duration, rating,
-visibility indicators and livestream status. A missing or blocked page can prevent
-fallback. Explicitly restricted videos are rejected.
-
-To exercise the fallback in a test database, set `RUN_YOUTUBE_LIVE_TESTS=1`
-and `RUN_SUPADATA_LIVE_TESTS=1` and run
-`python manage.py test transcription.tests.test_youtube_live_delivery.LiveDeliveryBillingTests.test_live_supadata_delivery_after_block`.
-This simulates only the initial extraction block, uses real public metadata and
-Supadata credits, and mocks OpenAI. Set `YOUTUBE_LIVE_CAPTION_URL` to override
-the default public test video.
-
-YouTube ingestion requires migration `0024_youtube_sources`, a rebuilt worker image,
-and the existing Celery queue/worker. The Docker image includes Deno and the locked
-`yt-dlp[default]`/EJS dependencies. Local Python-only development also needs a
-supported Deno runtime on PATH for full YouTube extraction. Keep yt-dlp and EJS
-versions aligned when updating; YouTube retrieval may change independently of
-application releases.
+The Docker image includes Deno and the locked `yt-dlp[default]`/EJS
+dependencies. For local extraction, put a supported Deno runtime on PATH.
 
 Configuration defaults (seconds and bytes unless indicated):
 
@@ -923,9 +771,9 @@ Configuration defaults (seconds and bytes unless indicated):
 | `YOUTUBE_MAX_DOWNLOAD_BYTES` | 2147483648 (2 GiB of compressed audio) |
 | `YOUTUBE_SOCKET_TIMEOUT_SECONDS` | 20 |
 | `YOUTUBE_RETRIEVAL_TIMEOUT_SECONDS` | 90 per metadata/caption attempt |
-| `YOUTUBE_DOWNLOAD_TIMEOUT_SECONDS` | 1800 per download attempt |
+| `YOUTUBE_DOWNLOAD_TIMEOUT_SECONDS` | 1800 per audio download attempt or Supadata subprocess |
 | `YOUTUBE_MEDIA_TIMEOUT_SECONDS` | 1800 per FFmpeg/ffprobe operation |
-| `YOUTUBE_RETRIEVAL_ATTEMPTS` | 2; bounded to 1–3 |
+| `YOUTUBE_RETRIEVAL_ATTEMPTS` | 2 for direct retrieval only, bounded to 1–3 |
 | `YOUTUBE_CAPTION_GAP_SECONDS` | 300 |
 
 `TRANSCRIPTION_MAX_CONCURRENT_CHUNKS` remains the shared audio concurrency control.

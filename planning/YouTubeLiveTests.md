@@ -1,71 +1,111 @@
-# Live YouTube integration tests
+# Testing transcription and billing
 
-Run frontend component, backend (including live YouTube), and browser UI suites from
-the repository root:
+Choose a test based on what you need to verify. Commands below start at the
+repository root. The Docker suites build the current checkout and do not
+require the production containers to be running.
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-all.ps1
+| Question | Command | External services |
+| --- | --- | --- |
+| Does the billing workflow work with a real broker? | `bash scripts/test-billing.sh` | Dedicated RabbitMQ, controlled provider responses |
+| Can this host retrieve an authorized video? | `bash scripts/test-billing.sh --live VIDEO_ID` | Dedicated RabbitMQ, live YouTube, possible Supadata credits and Google quota |
+| Can I run the browser regression locally? | `cd frontend && npm run test:billing` | In-memory broker, controlled providers |
+| Are layout and navigation intact? | `npm run test:ui` in `frontend` | Separate desktop and mobile layout suite |
+| Can Django retrieve live captions and audio? | `powershell -File .\scripts\test-youtube-live.ps1` | Live YouTube, mocked OpenAI, separate Supadata opt-in |
+
+## DigitalOcean regression run
+
+Use Docker Compose v2. Run one suite at a time on a small server. The first
+build installs Chromium and application dependencies. Run:
+
+```bash
+bash scripts/test-billing.sh
 ```
 
-Later suites still run if an earlier suite reports test failures; the command
-exits nonzero if any suite fails. Dependencies must already be installed,
-including Playwright Chromium (`npx.cmd playwright install chromium` from
-`frontend`). See [the frontend guide](FrontendImplementationGuide.md) for browser
-setup, screenshot review and coverage limits. The live fixture variables
-below must be configured in the root `.env`.
+Expect **9 passed**. The worker logs errors in the two intentional failure
+cases. Check the final Playwright result and shell exit code.
 
-Run all seven live retrieval, delivery and billing tests from the repository root:
+| Case | What the browser verifies |
+| --- | --- |
+| Direct captions | The owner sees the text and no paid usage. |
+| Blocked metadata | Alternate metadata allows Supadata delivery. Resubmitting the URL reuses one transcript and one credit event. |
+| Direct caption failure | Generated text appears with four confirmed credits in the fixture. |
+| Delivery held open | A duplicate submission reuses the active job. Usage shows no finalized charge until the save is released. |
+| Save failure | The known provider cost remains visible to an operator and the customer owes zero. |
+| Provider rejection | The failed event costs the customer zero and the retry action is visible. |
+| Asynchronous result | A four-credit estimate stays unbilled. Confirming six actual credits finalizes once. |
+| Uploaded WAV | FFmpeg processes one second of audio and the duration rate applies. |
+| Pricing change | Previewing and confirming a multiplier change from 4x to 2x affects only the later event. |
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-youtube-live.ps1
+The [runner](../scripts/test-billing.sh) creates a unique Compose project.
+The [test server](../scripts/billing-test-server.py) runs Django and a Celery
+solo worker with temporary SQLite and media directories. The [Compose file](../docker-compose.billing.yml)
+publishes no host ports and mounts no production data. The runner removes its
+own containers and volumes on exit. Images may remain cached. Test pricing
+comes from migrations and does not reflect custom rates in the production DB.
+
+For a local run install Poetry dependencies, FFmpeg and frontend dependencies,
+then run `npx playwright install chromium` and `npm run test:billing` from
+`frontend`. Port 8766 must be free. The [billing config](../frontend/playwright.billing.config.js)
+runs one Chromium worker with retries disabled. Local failure traces are in
+`frontend/test-results`. The [layout suite](FrontendImplementationGuide.md)
+uses port 8765 and excludes billing specs.
+
+## Live browser test
+
+**This can incur real provider charges.** Prefer a short public English video
+you are authorized to process. If Supadata generates the transcript, the
+entire duration can consume credits. The example hearing is about two hours.
+The script reads `.env` and then `.env.prod`. Both `SUPADATA_API` and
+`YOUTUBE_DATA_API_KEY` must be set for this suite.
+
+```bash
+bash scripts/test-billing.sh --live R9uABTqAKAE
 ```
 
-The script enables live tests only for its run and restores the previous setting.
+Expect **1 passed** and check which branch ran. The test submits the same
+video twice in one disposable database. Every new run starts fresh and can
+spend credits again.
 
-From `missourai_django`, in PowerShell:
+- **Free direct captions** confirms delivery and zero events. This run did
+  not exercise Supadata.
+- **Supadata confirmed credits** verifies one successful event and the charge
+  calculated from confirmed credits and the seeded rate and multiplier.
+- **Final credits require dashboard confirmation** verifies that delivery
+  succeeded while billing remained unresolved. The test never confirms a
+  guessed amount or reconciles a production attempt.
 
-```powershell
-$env:RUN_YOUTUBE_LIVE_TESTS="1"
-poetry run python manage.py test transcription.tests.test_youtube_live_delivery --verbosity 2
+OpenAI is mocked in both browser suites. Neither suite checks real Luna
+output, production accounts, nginx, TLS or the production worker pool.
+For metadata or pricing failures see [deployment troubleshooting](PricingAdministrationOperations.md#troubleshooting).
+
+## Django live integration tests
+
+`scripts/test-youtube-live.ps1` enables `RUN_YOUTUBE_LIVE_TESTS=1` for
+the run and restores its previous value. Seven direct retrieval and delivery
+cases are available. Some skip without an audio fixture. The eighth case
+also requires `RUN_SUPADATA_LIVE_TESTS=1` and real Supadata credentials.
+Leave that second flag unset to avoid Supadata requests.
+
+- Set `YOUTUBE_LIVE_AUDIO_URL` in the root `.env` to a short captionless
+  video. The historical fixture `https://www.youtube.com/watch?v=93hq0YU3Gqk`
+  is an animal clip. It tests media handling with mocked English recognition.
+  Recheck caption availability before relying on it.
+- `YOUTUBE_LIVE_CAPTION_URL` overrides the caption fixture. The direct
+  test defaults to `aircAruvnKk`. The Supadata test defaults to `R9uABTqAKAE`
+  and expects an existing English track and one credit.
+- The delivery tests intercept broker dispatch and execute the queued task
+  arguments synchronously. They exercise Django submission, persistence,
+  billing, rendered results and owner access. The Supadata test simulates the
+  initial extractor block, then uses live metadata and Supadata.
+
+To run only that paid integration case in a POSIX shell:
+
+```sh
+RUN_YOUTUBE_LIVE_TESTS=1 RUN_SUPADATA_LIVE_TESTS=1 poetry run python missourai_django/manage.py test transcription.tests.test_youtube_live_delivery.LiveDeliveryBillingTests.test_live_supadata_delivery_after_block
 ```
 
-Set `YOUTUBE_LIVE_AUDIO_URL=https://www.youtube.com/watch?v=93hq0YU3Gqk`
-in the root `.env`. This short animal video was captionless on 2026-12-19.
-It verifies retrieval and audio processing with mocked transcription responses;
-it is not a suitable manual English-recognition fixture. Real transcription of
-this animal clip can fail English-language verification, as observed manually.
-Mocked English detection in a passing test does not establish actual spoken
-language or transcription quality. A manual audio-path test needs a short clip
-with clear English speech and no usable English captions. Recheck caption
-availability before using a public URL; do not assume it remains captionless.
-`YOUTUBE_LIVE_CAPTION_URL` optionally overrides the default English-caption video.
-Public videos may change or become unavailable. The lower-level retrieval suite
-is `transcription.tests.test_youtube_live`; it explicitly checks for absent English
-caption tracks on the audio fixture.
-
-The delivery suite exercises authenticated HTTP submission, the queued task's
-actual arguments, live retrieval, FFmpeg, persistence, billing finalization and
-the rendered transcript page. Only broker dispatch and the OpenAI SDK are
-replaced. Tasks run synchronously, so broker transport and worker deployment
-are outside coverage. No tagging or summary is requested. SDK construction is
-mocked and the key is a dummy; positive charges exist only in the test database.
-This differs from a manual run with `MODEL_ENV=test` or `prod`, which makes real
-model calls and can incur provider costs even if delivery fails and the app
-records the attempt as nonbillable. Captions avoid transcription charges, but
-requested tagging or summaries can still make paid model calls in those modes.
-
-Four integration cases cover caption delivery without transcription usage,
-audio delivery with duration/rate/multiplier billing, provider failure without
-delivery or billing, and failed delivery after successful provider work without
-billing. Owner access and rejection of another user's access are also checked.
-Existing unit tests retain detailed coverage of caption normalization, language
-rejection, duplicate jobs, retries and tagging; these tests add live HTTP-to-ledger
-integration rather than reproducing that case matrix.
-
-Without `RUN_YOUTUBE_LIVE_TESTS=1`, live tests are skipped by the normal suite.
-Remove that variable before running ordinary regression tests:
-
-```powershell
-Remove-Item Env:RUN_YOUTUBE_LIVE_TESTS -ErrorAction SilentlyContinue
-poetry run python manage.py test transcription
-```
+For ordinary backend tests, unset both flags in the shell and root `.env`,
+then run `poetry run python missourai_django/manage.py test transcription.tests`
+from the repository root. The broader Windows `scripts/test-all.ps1` runs
+frontend unit tests, Django with live YouTube enabled, and the layout suite.
+Run the billing browser suite separately.

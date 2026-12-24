@@ -132,7 +132,21 @@ screenshot can be generated. Keep baseline images tracked in Git.
 The Chromium test launch fixes display scaling at 1x so headed runs on scaled
 Windows displays use the same native-control geometry as headless baselines.
 
-Run `scripts/test-all.ps1` for frontend, backend (including live YouTube) and
-browser tests, or use `scripts/test-ui.ps1` for only the browser checks.
-When adding a top-level page, extend the browser page matrix and screenshots.
-When changing behavior, add meaningful component/backend tests as appropriate.
+Run `scripts/test-all.ps1` for frontend, backend (including live YouTube)
+and layout tests. Use `scripts/test-ui.ps1` for layout checks alone.
+When adding a top-level page, extend the page matrix and screenshots.
+
+## Transcription and billing
+
+Run `npm run test:billing` from `frontend` separately. The billing config
+selects `e2e/billing` on port 8766. The layout config uses port 8765.
+See the [test matrix](YouTubeLiveTests.md) for RabbitMQ and live checks.
+
+- Verify free captions as the transcript owner. The organization-wide
+  usage filter lists users with events, so a user with only free captions
+  may be absent.
+- When checking a pending save in a second tab, close the usage tab before
+  releasing the save. Tabs share notification state and either can display
+  the completion toast.
+- Check both the saved transcript and the Usage page. A completed job may
+  still be waiting for confirmation of the final credit count.
