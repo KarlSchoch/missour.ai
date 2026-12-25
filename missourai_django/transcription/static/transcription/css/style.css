@@ -13,6 +13,9 @@
 * {
     font-family: Merriweather; /* Set a default font for the entire document */
 }
+/* Match the eventual React reset from the first paint. */
+html { overflow-y: scroll; }
+body { margin: 0; }
 
 h1 {
     font-size: 2rem;
@@ -49,7 +52,11 @@ button:hover{
 }
 
 /* Nav Styling */
-nav {
+header nav {
+    font-size: 16px;
+    line-height: 1.55;
+    font-weight: 400;
+    left: 0;
     background-image: linear-gradient(rgba(0, 0, 0, 0.25), rgba(0, 0, 0, 0.25)), url('../images/missouri-state-house.webp');
     background-size: cover;
     background-position: center;
@@ -65,32 +72,61 @@ nav {
     box-sizing: border-box;
 }
 
-nav ul {
+header nav ul {
+    margin: 1em 0;
+    padding-left: 40px;
     list-style: none;
     display: flex;
     align-items:center;
     justify-content: end;
     padding-right: 1rem;
+    gap: .5rem;
+}
+header nav h1 {
+    font-size: 2rem;
+    font-weight: 700;
+    line-height: 1.55;
+    margin: .67em 0;
+}
+header nav button {
+    font-size: 16px;
+    line-height: 1.55;
+    font-weight: 400;
+    box-sizing: border-box;
 }
 
-nav h1 a {
+header nav h1 a {
     color: #FFFFFF; /* State White for text */
     text-decoration: none;
     padding-left: 1rem;
 }
-nav h1 a:hover {
+header nav h1 a:hover {
     color: #D4AF37; /* Gold Wheat for hover effect */
 }
 
-nav ul li a {
+header nav ul li a {
     color: #FFFFFF; /* State White for text */
     text-decoration: none;
     font-weight: 600;
     padding: 0.5rem;
 }
 
-nav ul li a:hover {
+header nav ul li a:hover {
     color: #D4AF37; /* Gold Wheat for hover effect */
+}
+header nav ul li a[aria-current="page"] {
+    background: #D4AF37;
+    border-radius: 4px;
+    text-decoration: none;
+    color: #FFFFFF;
+}
+header nav ul li a[aria-current="page"]:hover {
+    background: #e6c65c;
+    color: #FFFFFF;
+}
+header nav ul li a:focus-visible {
+    outline: 3px solid #D4AF37;
+    outline-offset: 3px;
 }
 /* Nav Menu Button Styling */
 /* Login */
@@ -161,8 +197,9 @@ details:hover {
     .nav-menu-link-details-logged-in {
         display: list-item;
         padding-left: 1rem; /* Ensure indentation is applied in responsive view */
+        margin-block: .75rem;
     }
-    nav ul li a {
+    header nav ul li a {
         font-weight: 200;
     }
     .nav-menu-button-logout {
@@ -174,6 +211,21 @@ details:hover {
 /* Content Offset */ 
 .content-offset {
     padding-top: 5.25rem; /* Adjust padding to match the height of the fixed nav */
+    padding-inline: 1rem;
+    box-sizing: border-box;
+    display: flow-root;
+    min-width: 0;
+}
+/* Shared Django/React page contract. Keep sizing and title spacing here. */
+.content-offset h1 {
+    font-size: 2rem;
+    font-weight: 700;
+    line-height: 1.2;
+    margin: .67em 0;
+    color: #0076A8;
+}
+.content-offset > *, #usage-root, #view-topics-root {
+    min-width: 0;
 }
 /* index.html */
 .tagline {

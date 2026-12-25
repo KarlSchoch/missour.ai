@@ -7,6 +7,9 @@ __pycache__/
 *.py[cod]
 *$py.class
 
+# Testing artifacts
+frontend/e2e/layout.spec.js-snapshots/
+
 # C extensions
 *.so
 

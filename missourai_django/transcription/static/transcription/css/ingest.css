@@ -1,0 +1,50 @@
+.artifact-ingest {
+    min-width: 0;
+    color: #243447;
+}
+.artifact-ingest .artifact-source-switch {
+    position: static;
+    top: auto;
+    z-index: auto;
+    background: transparent;
+    width: auto;
+    display: flex;
+    gap: .25rem;
+    margin: 24px 0 0;
+    padding: 0;
+    border-bottom: 1px solid #cbd5e1;
+}
+.artifact-source-switch a {
+    font: inherit;
+    color: #243447;
+    background: #f1f5f9;
+    padding: .65rem 1.1rem;
+    border: 1px solid #cbd5e1;
+    border-radius: .5rem .5rem 0 0;
+    margin-bottom: -1px;
+    text-decoration: none;
+}
+.artifact-source-switch a[aria-current="page"] {
+    background: white;
+    border-bottom-color: white;
+    color: #0076A8;
+    font-weight: 700;
+    box-shadow: inset 0 3px 0 #0076A8;
+}
+.artifact-source-panel {
+    border: 1px solid #cbd5e1;
+    border-top: 0;
+    border-radius: 0 0 .5rem .5rem;
+    background: white;
+    padding: 24px;
+    min-width: 0;
+}
+.artifact-source-panel > h2:first-child { margin-top: 0; }
+@media (max-width: 640px) {
+    .artifact-source-switch a { flex: 1; text-align: center; }
+    .artifact-source-panel { padding: 16px; }
+}
+.artifact-source-switch a:focus-visible {
+    outline: 3px solid #2684ff;
+    outline-offset: 3px;
+}

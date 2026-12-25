@@ -52,13 +52,21 @@ def _validate_referenced_pricing_change(instance, original):
         )
 
 
+class PricingWriteLock(models.Model):
+    """Singleton mutex for pricing mutations, including the first price in a scope."""
+
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
+
+
 class ModelPrice(models.Model):
     class Provider(models.TextChoices):
         OPENAI = "openai", "OpenAI"
+        SUPADATA = "supadata", "Supadata"
 
     class BillingUnit(models.TextChoices):
         TEXT_TOKENS = "text_tokens", "Text tokens"
         AUDIO_DURATION = "audio_duration", "Audio duration"
+        CREDITS = "credits", "Credits"
 
     provider = models.CharField(
         max_length=50,
@@ -85,6 +93,7 @@ class ModelPrice(models.Model):
         null=True,
         blank=True,
     )
+    rate_per_credit = models.DecimalField(max_digits=20, decimal_places=10, null=True, blank=True)
     rate_per_minute = models.DecimalField(
         max_digits=20,
         decimal_places=10,
@@ -140,13 +149,19 @@ class ModelPrice(models.Model):
                 name="model_price_rates_match_unit",
                 condition=(
                     Q(
-                        billing_unit="text_tokens",
+                        billing_unit="text_tokens", rate_per_credit__isnull=True,
                         input_rate_per_million__isnull=False,
                         output_rate_per_million__isnull=False,
                         rate_per_minute__isnull=True,
                     )
                     | Q(
-                        billing_unit="audio_duration",
+                        billing_unit="credits", provider="supadata", rate_per_credit__isnull=False,
+                        rate_per_credit__gt=0, rate_per_minute__isnull=True,
+                        input_rate_per_million__isnull=True, cached_input_rate_per_million__isnull=True,
+                        output_rate_per_million__isnull=True,
+                    )
+                    | Q(
+                        billing_unit="audio_duration", rate_per_credit__isnull=True,
                         input_rate_per_million__isnull=True,
                         cached_input_rate_per_million__isnull=True,
                         output_rate_per_million__isnull=True,
@@ -172,10 +187,21 @@ class ModelPrice(models.Model):
             "output_rate_per_million": self.output_rate_per_million,
             "rate_per_minute": self.rate_per_minute,
         }
+        if self.currency != "USD":
+            errors["currency"] = "Only USD pricing is supported."
         for field_name, value in rate_fields.items():
             if value is not None and value < Decimal("0"):
                 errors[field_name] = "Rates cannot be negative."
 
+        if self.provider == "supadata" and (self.billing_unit != "credits" or self.model_name != "supadata-youtube"):
+            errors["model_name"] = "Use supadata-youtube with credit pricing."
+        if self.billing_unit == "credits":
+            if self.provider != "supadata" or not self.rate_per_credit or self.rate_per_credit <= 0:
+                errors["rate_per_credit"] = "Supadata requires a positive price per credit."
+            if any(value is not None for value in rate_fields.values()):
+                errors["billing_unit"] = "Credit pricing only accepts a credit rate."
+        elif self.rate_per_credit is not None:
+            errors["rate_per_credit"] = "Only credit pricing accepts a credit rate."
         if self.billing_unit == self.BillingUnit.TEXT_TOKENS:
             if self.input_rate_per_million is None:
                 errors["input_rate_per_million"] = "Text-token pricing requires an input rate."
@@ -199,7 +225,6 @@ class ModelPrice(models.Model):
                 ModelPrice.objects.filter(
                     provider=self.provider,
                     model_name=self.model_name,
-                    billing_unit=self.billing_unit,
                     currency=self.currency,
                 ).exclude(pk=self.pk),
                 self.effective_from,
@@ -209,6 +234,8 @@ class ModelPrice(models.Model):
                 errors["__all__"] = (
                     "Effective periods cannot overlap for the same provider, model, "
                     "billing unit, and currency."
+                    if overlapping.filter(billing_unit=self.billing_unit).exists()
+                    else "Effective periods cannot overlap across billing units for the same provider, model, and currency."
                 )
 
         if errors:
@@ -287,6 +314,8 @@ class TaskPricing(models.Model):
             errors["effective_to"] = "Effective end must be later than effective start."
 
         model_price = self.model_price if self.model_price_id else None
+        if model_price and model_price.billing_unit == "credits" and self.task_type != "transcription":
+            errors["task_type"] = "Supadata credit pricing is limited to transcription."
         if model_price is not None and self.effective_from is not None:
             if self.effective_from < model_price.effective_from:
                 errors["effective_from"] = (
@@ -352,6 +381,7 @@ class BackgroundJob(models.Model):
     label = models.CharField(max_length=255)
     related_object_id = models.PositiveBigIntegerField(null=True, blank=True)
     error_message = models.TextField(blank=True, default="")
+    processing_stage = models.CharField(max_length=40, blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True)
 
     def __str__(self):
@@ -361,12 +391,32 @@ class BackgroundJob(models.Model):
 class Transcript(models.Model):
     name = models.CharField(max_length=255)
     transcript_text = models.TextField(default='')
+    source_type = models.CharField(max_length=20, default="upload", choices=[("upload", "Uploaded media"), ("youtube", "YouTube")])
+    source_url = models.URLField(blank=True, default="")
+    video_id = models.CharField(max_length=11, blank=True, default="")
+    video_title = models.CharField(max_length=500, blank=True, default="")
+    source_duration_seconds = models.FloatField(null=True, blank=True)
+    provenance = models.CharField(max_length=30, blank=True, default="", choices=[
+        ("uploaded_audio", "Uploaded audio transcription"), ("creator_captions", "Creator-provided English captions"),
+        ("supadata_captions", "English captions via Supadata"),
+        ("supadata_generated", "AI transcription via Supadata"),
+        ("automatic_captions", "Automatic English captions"), ("audio_transcription", "YouTube audio transcription")])
+    caption_language = models.CharField(max_length=20, blank=True, default="")
+    source_warnings = models.JSONField(default=list, blank=True)
+    retrieval_errors = models.JSONField(default=list, blank=True)
+    requested_topic_ids = models.JSONField(default=list, blank=True)
+    source_status = models.CharField(max_length=20, default="pending", choices=[
+        ("pending", "Pending"), ("processing", "Processing"), ("ready", "Ready"), ("failed", "Failed")])
     created_at = models.DateTimeField(auto_now_add=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.CASCADE,
         related_name="transcripts"
     )
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["created_by", "video_id"],
+                        condition=Q(source_type="youtube"), name="unique_user_youtube_video")]
 
 
 class TranscriptionJobMetric(models.Model):
@@ -567,6 +617,7 @@ class TranscriptionBillingAttempt(models.Model):
         max_length=30, choices=BillingState.choices, default=BillingState.PENDING,
     )
     claimed_at = models.DateTimeField(null=True, blank=True)
+    caption_delivery = models.BooleanField(default=False)
     delivered_at = models.DateTimeField(null=True, blank=True)
     finalized_at = models.DateTimeField(null=True, blank=True)
     error_message = models.TextField(blank=True)
@@ -660,6 +711,7 @@ class UsageEvent(models.Model):
     input_tokens = models.PositiveBigIntegerField(null=True, blank=True)
     cached_input_tokens = models.PositiveBigIntegerField(null=True, blank=True)
     output_tokens = models.PositiveBigIntegerField(null=True, blank=True)
+    credits_used = models.PositiveIntegerField(null=True, blank=True)
     audio_duration_seconds = models.DecimalField(
         max_digits=20,
         decimal_places=6,
@@ -762,11 +814,16 @@ class UsageEvent(models.Model):
                 name="usage_event_quantity_matches_unit",
                 condition=(
                     Q(
-                        billing_unit="text_tokens",
+                        billing_unit="credits", provider="supadata", task_type="transcription",
+                        audio_duration_seconds__isnull=True, input_tokens__isnull=True,
+                        cached_input_tokens__isnull=True, output_tokens__isnull=True,
+                    )
+                    | Q(
+                        billing_unit="text_tokens", credits_used__isnull=True,
                         audio_duration_seconds__isnull=True,
                     )
                     | Q(
-                        billing_unit="audio_duration",
+                        billing_unit="audio_duration", credits_used__isnull=True,
                         input_tokens__isnull=True,
                         cached_input_tokens__isnull=True,
                         output_tokens__isnull=True,
@@ -849,6 +906,9 @@ class UsageEvent(models.Model):
                         "Audio-duration usage cannot include token quantities."
                     )
 
+        if self.billing_unit == "credits" and self.status == self.Status.SUCCEEDED:
+            if not self.credits_used or not self.transcription_attempt_id:
+                errors["credits_used"] = "A delivered transcription and positive credits are required."
         if self.status == self.Status.SUCCEEDED:
             if self.base_cost is None:
                 errors["base_cost"] = "Succeeded usage requires a base cost."

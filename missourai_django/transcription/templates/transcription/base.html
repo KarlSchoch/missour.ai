@@ -8,7 +8,7 @@
         {% block title %}Missour.ai{% endblock %}
     </title>
     <!-- Add any CSS or Bootstrap links here -->
-    <link href="{% static 'transcription/css/style.css' %}" rel="stylesheet" type="text/css">
+    <link href="{% static 'transcription/css/style.css' %}?v=stable-header-1" rel="stylesheet" type="text/css">
     <link href="https://fonts.googleapis.com/css2?family=Merriweather:wght@400;700&family=Open+Sans:wght@400;600&display=swap" rel="stylesheet">
     {% block extra_head %}{% endblock %}
 </head>
@@ -22,10 +22,10 @@
                     <!-- Small Screen -->
                     <details class="nav-menu-details">
                         <summary>Menu</summary>
-                        <li class="nav-menu-link-details-logged-in"><a href="{% url 'transcription:usage' %}">Usage</a></li>
-                        <li class="nav-menu-link-details-{% if user.is_authenticated %}logged-in{% else %}logged-out{% endif %}"><a href="{% url 'transcription:transcripts' %}">Transcripts</a></li>
-                        <li class="nav-menu-link-details-{% if user.is_authenticated %}logged-in{% else %}logged-out{% endif %}"><a href="{% url 'transcription:view_topics' %}">Topics</a></li>
-                        <li class="nav-menu-link-details-{% if user.is_authenticated %}logged-in{% else %}logged-out{% endif %}"><a href="{% url 'transcription:upload_audio' %}">Upload Audio</a></li>
+                        <li class="nav-menu-link-details-logged-in"><a href="{% url 'transcription:usage' %}" {% if request.resolver_match.url_name == 'usage' %}aria-current="page"{% endif %}>Usage</a></li>
+                        <li class="nav-menu-link-details-{% if user.is_authenticated %}logged-in{% else %}logged-out{% endif %}"><a href="{% url 'transcription:transcripts' %}" {% if request.resolver_match.url_name == 'transcripts' or request.resolver_match.url_name == 'view_transcript' %}aria-current="page"{% endif %}>Transcripts</a></li>
+                        <li class="nav-menu-link-details-{% if user.is_authenticated %}logged-in{% else %}logged-out{% endif %}"><a href="{% url 'transcription:view_topics' %}" {% if request.resolver_match.url_name == 'view_topics' %}aria-current="page"{% endif %}>Topics</a></li>
+                        <li class="nav-menu-link-details-{% if user.is_authenticated %}logged-in{% else %}logged-out{% endif %}"><a href="{% url 'transcription:ingest_artifact' %}" {% if request.resolver_match.url_name == 'ingest_artifact' or request.resolver_match.url_name == 'upload_audio' or request.resolver_match.url_name == 'submit_youtube' %}aria-current="page"{% endif %}>Ingest Artifact</a></li>
                         <li class="nav-menu-link-details-{% if user.is_authenticated %}logged-in{% else %}logged-out{% endif %}">
                             <form method="post" action="{% url 'logout' %}">
                                 {% csrf_token %}
@@ -34,10 +34,10 @@
                         </li>
                     </details>
                     <!-- Large Screen -->
-                    <li class="nav-menu-link-base-logged-in"><a href="{% url 'transcription:usage' %}">Usage</a></li>
-                    <li class="nav-menu-link-base-{% if user.is_authenticated %}logged-in{% else %}logged-out{% endif %}"><a href="{% url 'transcription:transcripts' %}">Transcripts</a></li>
-                    <li class="nav-menu-link-base-{% if user.is_authenticated %}logged-in{% else %}logged-out{% endif %}"><a href="{% url 'transcription:view_topics' %}">Topics</a></li>
-                    <li class="nav-menu-link-base-{% if user.is_authenticated %}logged-in{% else %}logged-out{% endif %}"><a href="{% url 'transcription:upload_audio' %}">Upload Audio</a></li>
+                    <li class="nav-menu-link-base-logged-in"><a href="{% url 'transcription:usage' %}" {% if request.resolver_match.url_name == 'usage' %}aria-current="page"{% endif %}>Usage</a></li>
+                    <li class="nav-menu-link-base-{% if user.is_authenticated %}logged-in{% else %}logged-out{% endif %}"><a href="{% url 'transcription:transcripts' %}" {% if request.resolver_match.url_name == 'transcripts' or request.resolver_match.url_name == 'view_transcript' %}aria-current="page"{% endif %}>Transcripts</a></li>
+                    <li class="nav-menu-link-base-{% if user.is_authenticated %}logged-in{% else %}logged-out{% endif %}"><a href="{% url 'transcription:view_topics' %}" {% if request.resolver_match.url_name == 'view_topics' %}aria-current="page"{% endif %}>Topics</a></li>
+                    <li class="nav-menu-link-base-{% if user.is_authenticated %}logged-in{% else %}logged-out{% endif %}"><a href="{% url 'transcription:ingest_artifact' %}" {% if request.resolver_match.url_name == 'ingest_artifact' or request.resolver_match.url_name == 'upload_audio' or request.resolver_match.url_name == 'submit_youtube' %}aria-current="page"{% endif %}>Ingest Artifact</a></li>
                     <li class="nav-menu-link-base-{% if user.is_authenticated %}logged-in{% else %}logged-out{% endif %}">
                         <form method="post" action="{% url 'logout' %}">
                             {% csrf_token %}

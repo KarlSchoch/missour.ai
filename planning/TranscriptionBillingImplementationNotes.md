@@ -1,12 +1,80 @@
 # Delivery-based transcription billing
 
+[Current flow diagram](TranscriptionBillingCurrentFlow.md) / [Pricing administration](PricingAdministrationOperations.md) / [Test guide](YouTubeLiveTests.md)
+
+## Gotchas and operator checks
+
+- Eligibility must be verified before transcript retrieval. If direct YouTube
+  metadata is blocked, Supadata transcript access alone does not verify that
+  the video is eligible. Configure the YouTube Data API key or rely on readable
+  public watch-page metadata. See the pricing and deployment guide.
+- Direct captions remain free. A gap warning does not trigger paid transcription.
+  Supadata is submitted once in auto mode. A provider failure does not start
+  OpenAI audio fallback, since that could create a second paid request.
+- An asynchronous Supadata estimate is not final usage. The transcript may be
+  delivered while billing remains in reconciliation. Check the provider record
+  and reconcile the original attempt with confirmed credits. Never guess credits
+  or resubmit solely to settle billing.
+- A failed database save means the customer owes zero for the attempt, even when
+  the provider incurred cost. Inspect provider usage before retrying.
+- YouTube audio fallback requires English verification on each real chunk.
+  Development mode simulates OpenAI calls but can still spend Supadata credits
+  unless the Supadata key is unset.
+- Web startup validates model pricing. If Luna tasks report NOT READY, check
+  that migration 0027 exists in the deployed checkout and image before editing
+  database prices.
+
 ## Data ownership and lifecycle
 
 `Transcript` holds the delivered text. `TranscriptionBillingAttempt` links a background job to its transcript and coordinates delivery and billing. Its `usage_events` relation contains the provider-request records; it is not an additional charge.
 
-For a new transcription, events start `pending`. Successful provider responses move to `awaiting_delivery`, with known `base_cost` and no finalized `billed_cost`. Saving the assembled text and marking the attempt `delivered` happen in one short transaction. A separate short transaction finalizes all eligible charges together. No provider request runs inside either transaction.
+| Transcript source | Ledger evidence before customer billing |
+| --- | --- |
+| `creator_captions`, `automatic_captions` | Free direct delivery. Zero provider usage events. |
+| `supadata_captions`, `supadata_generated` | Exactly one credit event for the attempt, including when the result is an existing caption track. |
+| Uploaded file or YouTube audio fallback | Duration events for submitted audio chunks. Failed and simulated events never contribute a charge. |
 
-When A and C succeed but B fails irrecoverably:
+For paid work the worker creates a pending event with the applicable pricing
+before the request. Confirmed usage moves to `awaiting_delivery` with the
+known base cost and no finalized customer charge. Saving the text and marking
+the attempt delivered happen in one transaction. A separate transaction
+finalizes eligible charges together. No provider call runs in either transaction.
+
+## Supadata credits
+
+The worker requests `mode=auto` once. The application allocates $17 across
+3,000 credits, stored as $0.0056666667 per credit. Multiply the confirmed
+quantity by this rate, then apply the captured multiplier. At the seeded
+4x example rate, one credit costs the customer $0.0226666668 and four cost
+$0.0906666672. The rate can be changed independently of file pricing.
+
+A positive integer in a synchronous `x-billable-requests` header is credit
+evidence. HTTP 202 returns a job ID and potentially an estimate. Polling
+the same job does not resubmit it. A zero polling header cannot confirm the
+final amount. For a delivered job with an estimate or missing credits, the
+attempt and event require reconciliation. The customer can read the transcript
+while the charge remains unfinalized.
+
+1. In **Usage**, filter for `reconciliation_required` and expand the event.
+   Match the transcription **attempt ID**, provider request ID when available,
+   timestamps and video to the [Supadata dashboard](https://dash.supadata.ai/).
+2. Check the final credits consumed. If the request cannot be matched or the
+   value is uncertain, leave the charge unresolved. See [Supadata credit tracking](https://docs.supadata.ai/get-transcript).
+3. From the production repository root, replace both example values with the
+   verified attempt ID and positive whole credit count.
+
+```sh
+docker compose exec celery-worker /app/.venv/bin/python manage.py reconcile_transcription_billing --attempt-id 123 --supadata-credits 6
+```
+
+The command records dashboard confirmation and finalizes the delivered
+attempt using its original rate. It rejects already confirmed credits.
+Verify the event is `succeeded` and only one charge appears. Retrying a
+video can spend credits again and is unnecessary for billing recovery.
+
+## Chunk and delivery failures
+
+For a three-chunk upload, suppose chunks A and C succeed and chunk B fails permanently. The ledger records the following outcomes.
 
 | Record | Processing/provider outcome | Billing/event status | Customer charge |
 | --- | --- | --- | --- |
@@ -51,8 +119,11 @@ Existing totals still include only `succeeded` events. The new statuses are supp
 
 Privileged aggregate base cost still means provider cost associated with finalized charges, not all provider expenditure. Nonbillable provider costs remain inspectable in event details/admin.
 
-## Verification and existing test updates
+## Verification
 
-No persistent test files were changed. Isolated verification covered mixed chunk outcomes, late results, blocked late delivery, all-success finalization, idempotent billing recovery, incomplete evidence, injected mid-finalization rollback, transcript-save failure, concurrent chunk execution, and duplicate task delivery. Provider calls were mocked; application data was not modified.
-
-Existing manager tests need to create a `TranscriptionBillingAttempt` linked to their job/transcript. Before the task saves text, successful manager calls should now leave events `awaiting_delivery` with null `billed_cost`. Mock `record_transcription_usage` in the manager instead of its former `complete_duration_event` import. Exhausted extraction fallback should raise, not return a warning marker. Upload tests should expect empty initial transcript text and a processing attempt instead of a stored progress string.
+The [browser tests](YouTubeLiveTests.md) exercise a held save, a failed save
+after provider success, asynchronous credit confirmation, duplicate submission,
+historical pricing and both source types. The [backend tests](../missourai_django/transcription/tests/test_youtube.py)
+also cover duplicate Celery delivery and invalid provider results. Use the
+[production checklist](PricingAdministrationOperations.md#deployment-validation)
+to validate the deployed database separately.

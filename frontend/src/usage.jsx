@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import ReactDOM from 'react-dom/client'
 import { getInitialData } from './utils/getInitialData'
 import './usage.css'
+import PricingManagement from './pricing-management'
 
 const tasks = { transcription: 'Transcription', summary: 'Summaries', tagging: 'Tagging' }
 const statuses = ['succeeded', 'pending', 'awaiting_delivery', 'reconciliation_required', 'not_billable', 'failed', 'simulated']
@@ -94,7 +95,7 @@ function Report({ api, filters, privileged, users, onPermissionError }) {
         {summary.pricing_periods.map((row, index) => <tr key={index}>
           <td>{tasks[row.task_type]}<br />{row.provider} / {row.model_name}<br />{label(row.billing_unit)}</td>
           <td>Model: {date(row.model_price_effective_from)} – {date(row.model_price_effective_to)}<br />Task: {date(row.task_pricing_effective_from)} – {date(row.task_pricing_effective_to)}</td>
-          <td>{row.billing_unit === 'audio_duration' ? `${money(row.rate_per_minute, row.currency)} / minute` : <>Per million tokens:<br />Input: {money(row.input_rate_per_million, row.currency)}<br />Cached: {row.cached_input_rate_per_million == null ? 'Not configured' : money(row.cached_input_rate_per_million, row.currency)}<br />Output: {money(row.output_rate_per_million, row.currency)}</>}</td>
+          <td>{row.billing_unit === 'credits' ? `${money(row.rate_per_credit, row.currency)} / credit` : row.billing_unit === 'audio_duration' ? `${money(row.rate_per_minute, row.currency)} / minute` : <>Per million tokens:<br />Input: {money(row.input_rate_per_million, row.currency)}<br />Cached: {row.cached_input_rate_per_million == null ? 'Not configured' : money(row.cached_input_rate_per_million, row.currency)}<br />Output: {money(row.output_rate_per_million, row.currency)}</>}</td>
           <td>{Number(row.multiplier)}×</td><td>{row.event_count}</td><td>{money(row.base_cost, row.currency)}</td><td>{money(row.billed_cost, row.currency)}</td>
         </tr>)}
       </Table> : <p>No applied pricing periods for this selection.</p>}</>}
@@ -106,7 +107,7 @@ function Report({ api, filters, privileged, users, onPermissionError }) {
           <td><details><summary>Event #{event.id}</summary><dl>
             <dt>Source</dt><dd>{event.usage_source}</dd>
             {event.transcription_attempt_id != null && <><dt>Transcription attempt</dt><dd>{event.transcription_attempt_id}</dd><dt>Provider outcome</dt><dd>{label(event.provider_outcome)}</dd></>}
-            {event.billing_unit === 'audio_duration' ? <><dt>Audio seconds</dt><dd>{event.audio_duration_seconds ?? 'Unknown'}</dd></> : <><dt>Uncached input tokens</dt><dd>{event.input_tokens ?? 'Unknown'}</dd><dt>Cached input tokens</dt><dd>{event.cached_input_tokens ?? 'Unknown'}</dd><dt>Output tokens</dt><dd>{event.output_tokens ?? 'Unknown'}</dd></>}
+            {event.billing_unit === 'credits' ? <><dt>Transcript</dt><dd>{event.transcript_source === 'native' ? 'Existing captions' : event.transcript_source === 'generated' ? 'Generated' : 'Unknown'}</dd><dt>Supadata credits</dt><dd>{event.credits_used ?? (event.estimated_credits ? `${event.estimated_credits} estimated` : 'Awaiting confirmation')}</dd></> : event.billing_unit === 'audio_duration' ? <><dt>Audio seconds</dt><dd>{event.audio_duration_seconds ?? 'Unknown'}</dd></> : <><dt>Uncached input tokens</dt><dd>{event.input_tokens ?? 'Unknown'}</dd><dt>Cached input tokens</dt><dd>{event.cached_input_tokens ?? 'Unknown'}</dd><dt>Output tokens</dt><dd>{event.output_tokens ?? 'Unknown'}</dd></>}
             {privileged && <><dt>Base cost</dt><dd>{money(event.base_cost, event.currency)}</dd><dt>Multiplier</dt><dd>{Number(event.multiplier)}×</dd><dt>Provider request</dt><dd>{event.provider_request_id || 'Unavailable'}</dd></>}
             {['transcript_id', 'summary_id', 'tag_id', 'transcription_chunk_id'].filter(key => event[key] != null).map(key => <React.Fragment key={key}><dt>{label(key)}</dt><dd>{event[key]}</dd></React.Fragment>)}
           </dl></details></td>
@@ -120,11 +121,14 @@ function Report({ api, filters, privileged, users, onPermissionError }) {
 export default function Usage() {
   const initialData = useMemo(() => getInitialData('initial-payload-usage'), [])
   const privileged = Boolean(initialData.capabilities?.canViewAllUsage)
+  const canManagePricing = Boolean(initialData.capabilities?.canManagePricing)
+  const [section, setSection] = useState('usage')
   const [filters, setFilters] = useState({ month: new Date().toISOString().slice(0, 7), user_id: '', task_type: '', model_name: '', status: '' })
   const [model, setModel] = useState('')
   const [users, setUsers] = useState([])
   const [accessError, setAccessError] = useState('')
   const [usersError, setUsersError] = useState('')
+  const [pricingRevision, setPricingRevision] = useState(0)
   const handlePermissionError = useCallback(message => {
     setUsers([])
     setAccessError(message)
@@ -153,8 +157,17 @@ export default function Usage() {
   function update(name, value) { setFilters(current => ({ ...current, [name]: value })) }
   return (
     <section className="usage-dashboard" aria-labelledby="usage-heading">
-      <h2 id="usage-heading">Usage</h2>
+      <h1 id="usage-heading">Usage</h1>
       {accessError ? <p role="alert">{accessError}</p> : <>
+        <div className={canManagePricing ? 'usage-layout' : undefined}>
+        {canManagePricing && <aside className="usage-sidebar">
+          <nav aria-label="Usage sections">
+            <button type="button" aria-current={section === 'usage' ? 'page' : undefined} onClick={() => setSection('usage')}>Usage</button>
+            <button type="button" aria-current={section === 'pricing' ? 'page' : undefined} onClick={() => setSection('pricing')}>Pricing Administration</button>
+          </nav>
+        </aside>}
+        <div className="usage-content">
+        <div hidden={canManagePricing && section !== 'usage'}>
         <p>{privileged ? 'Organization usage and charges' : 'Your usage and charges'} · Calendar months in UTC</p>
         <form className="usage-filters" onSubmit={event => { event.preventDefault(); update('model_name', model.trim()) }}>
           <label>Month<input type="month" required value={filters.month} onChange={event => { if (event.target.value) update('month', event.target.value) }} /></label>
@@ -165,7 +178,11 @@ export default function Usage() {
           </>}
         </form>
         {usersError && <p role="alert">User names could not be loaded. {usersError}</p>}
-        <Report key={JSON.stringify(filters)} api={initialData.apiUrls} filters={filters} privileged={privileged} users={users} onPermissionError={handlePermissionError} />
+        <Report key={`${JSON.stringify(filters)}:${pricingRevision}`} api={initialData.apiUrls} filters={filters} privileged={privileged} users={users} onPermissionError={handlePermissionError} />
+        </div>
+        {canManagePricing && section === 'pricing' && <PricingManagement api={initialData.apiUrls} canView={privileged} canManage={canManagePricing} onPermissionError={handlePermissionError} onChanged={() => setPricingRevision(value => value + 1)} />}
+        </div>
+        </div>
       </>}
     </section>
   )

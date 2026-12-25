@@ -1,12 +1,23 @@
-# React + Vite
+# missour.ai frontend
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+Django serves the page shell. React and Mantine provide the interactive UI,
+and Vite builds the assets. Follow the [application setup](../README.md#server-setup)
+to start Django, Celery and Vite together. Read the [frontend guide](../planning/FrontendImplementationGuide.md)
+before changing shared layouts or updating screenshots.
 
-Currently, two official plugins are available:
+## Local checks
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Babel](https://babeljs.io/) for Fast Refresh
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/) for Fast Refresh
+Install project dependencies from the repository root with Poetry, then
+run `npm ci` and `npx playwright install chromium` in this directory.
+Run the following npm commands from `frontend`.
 
-## Expanding the ESLint configuration
+| Command | Coverage |
+| --- | --- |
+| `npm test` | Vitest component and unit tests |
+| `npm run build` | Production Vite assets |
+| `npm run test:ui` | Desktop and mobile layout checks on port 8765 |
+| `npm run test:billing` | Nine Chromium billing cases on port 8766 with a temporary database and controlled providers. Requires FFmpeg. |
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+The two Playwright configurations select separate specs. For a billing run
+with RabbitMQ or a live YouTube check, see the [billing test guide](../planning/YouTubeLiveTests.md).
+Live checks can spend provider credits. Keep API keys in the backend environment.
