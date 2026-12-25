@@ -32,6 +32,7 @@ The web application combines a Django backend that exposes APIs and serves the H
 2) On a new Ubuntu 24.04 LTS server, run the setup script. This installs Docker, Netdata, basic-auth tooling, and UFW firewall rules. Reference the [Logging and Monitoring section of the README](#logging) for Netdata access and security details.
    - `chmod +x server-setup.sh`
    - `sudo CONFIGURE_UFW=true ./server-setup.sh`
+   - Optional [restricted troubleshooting access](#restricted-troubleshooting-access) can be configured separately.
 3) Copy data from the old droplet to the new one (two options):
    - Pull from the old server:
       - `rsync -av -e "ssh -i ~/.ssh/id_missour_ai" root@OLD_IP:~/missour.ai/.env ./missour.ai/`
@@ -493,6 +494,111 @@ monitoring. Netdata is intentionally separate from the Django application:
 Django stores application/job metrics in its database, while Netdata stores
 host-level CPU, memory, disk, network, process, and container telemetry in
 Netdata's own metrics database.
+
+#### Restricted troubleshooting access
+
+Use a dedicated Ed25519 key for the agent. Keep your administrator credentials
+out of the agent's environment. Anyone with another login or access to an
+administrator's SSH agent can still use those privileges independently.
+
+On the laptop, generate a fresh key once and copy **only the public file**
+to the server using your existing administrator connection. Replace HOST
+with your server and verify its SSH fingerprint before connecting.
+
+```sh
+ssh-keygen -t ed25519 -f ~/.ssh/missourai_diag
+scp ~/.ssh/missourai_diag.pub root@HOST:/root/missourai_diag.pub
+```
+
+On the Ubuntu server, run from a trusted checkout as root with OpenSSH
+and Docker Engine running. Use `docker compose ls` to confirm the production
+project name. Replace `missourai` below if the deployed project differs.
+The diagnostics-only mode leaves running services and the firewall alone.
+
+```bash
+DIAGNOSTICS_ACCESS=enabled DIAGNOSTICS_PROJECT=missourai \
+  DIAGNOSTICS_PUBLIC_KEY="$(cat /root/missourai_diag.pub)" \
+  bash server-setup.sh --diagnostics-only
+```
+
+The same environment variables work during full setup. Omitting them from
+full setup preserves existing access. Enabling without `DIAGNOSTICS_PROJECT`
+selects only status and YouTube and removes any previous helper permission.
+Rerun with the project set after dependency, worker or runner changes.
+Supplying a different key replaces the previous one.
+The account has a locked password, a dedicated group and a root-owned
+login program. The managed key disables forwarding, PTYs and user startup
+scripts. Only seven exact commands on a root-owned helper are permitted by
+sudo when a project is set. The account receives no Docker group membership,
+general shell or application credentials.
+
+From the laptop, replace VIDEO_ID with the 11-character
+ID of a public video you are authorized to check.
+
+```sh
+ssh -T -o IdentitiesOnly=yes -i ~/.ssh/missourai_diag missourai-diag@HOST status
+ssh -T -o IdentitiesOnly=yes -i ~/.ssh/missourai_diag missourai-diag@HOST youtube VIDEO_ID
+ssh -T -o IdentitiesOnly=yes -i ~/.ssh/missourai_diag missourai-diag@HOST logs web
+ssh -T -o IdentitiesOnly=yes -i ~/.ssh/missourai_diag missourai-diag@HOST logs celery-worker
+ssh -T -o IdentitiesOnly=yes -i ~/.ssh/missourai_diag missourai-diag@HOST logs nginx
+```
+
+`status` reports uptime, root disk usage and Docker and Netdata service
+states. `youtube` runs the project's metadata worker from the host with a
+45-second deadline and one probe at a time. It reports likely sign-in,
+bot or rate-limit errors without returning upstream URLs. It uses an
+isolated Python environment and the host's available runtimes, which can
+differ from the deployed container. Success does not verify captions,
+audio or [paid fallback behavior](planning/YouTubeLiveTests.md).
+
+For a reported bug, start with the approximate UTC time, action and job ID
+if available. Each log command reads up to the last 500 Docker lines per
+running service container within 24 hours. It returns selected failure
+categories, timestamps, numeric job and billing references, application
+stack locations, exception classes and HTTP failures. Free text, request
+URLs, user names and raw tracebacks are omitted. Empty output cannot rule
+out a failure. Nginx begins emitting method, status and elapsed time for
+HTTPS 4xx/5xx responses after the updated configuration is loaded during
+deployment. The existing detailed access file stays private.
+
+##### Test local changes on the server
+
+From the laptop checkout, use Python 3, Git and OpenSSH. The client sends
+the current contents of tracked source files, including unstaged edits.
+Stage new files with `git add` or mark them with `git add -N` first.
+Review changes for secrets before sending. No commit, push, remote Git
+credential or production working-tree change is required.
+
+```sh
+python scripts/remote-test.py HOST django
+python scripts/remote-test.py HOST django --label transcription.tests.test_youtube
+python scripts/remote-test.py HOST frontend
+python scripts/remote-test.py HOST billing
+python scripts/remote-test.py HOST ui
+```
+
+The client streams a fresh snapshot of frontend, Django, fixtures, test
+servers and manifests into a disposable container. Test output and exit
+status return over SSH. Billing uses the in-memory broker and mocked
+providers. UI checks desktop and mobile behavior and geometry, skipping
+the gitignored screenshot baselines. Run visual comparisons locally.
+
+The administrator builds the dependency image from the trusted manifests.
+The helper uses the host Docker daemon with a fixed image and arguments.
+Uploaded code executes as UID 10001 with no network beyond loopback, host
+mounts, privileged capabilities or Docker socket. Its writable workspace
+is temporary. One test runs at a time with a 15-minute deadline, one CPU,
+1.5 GiB RAM and 256 processes. Budget spare RAM and disk for the initial
+image build, which runs outside those limits. Containers share the host
+kernel. Use a separate machine for untrusted contributions. The live
+YouTube probe uses the last administrator-installed worker, so uploaded
+changes cannot initiate external requests.
+
+To revoke new logins, run the following as root. Existing commands can finish.
+
+```bash
+DIAGNOSTICS_ACCESS=disabled bash server-setup.sh --diagnostics-only
+```
 
 #### Netdata Installation
 

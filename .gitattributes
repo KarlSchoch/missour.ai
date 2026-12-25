@@ -1,3 +1,9 @@
+scripts/diagnostics-host.py text eol=lf
+scripts/run-tests.sh text eol=lf
+docker/diagnostics.Dockerfile text eol=lf
+server-setup.sh text eol=lf
+scripts/diagnostics.py text eol=lf
+scripts/test-diagnostics.sh text eol=lf
 docker/entrypoint.sh text eol=lf
 scripts/test-billing.sh text eol=lf
 docker/entrypoint.dev.sh text eol=lf

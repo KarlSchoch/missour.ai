@@ -43,6 +43,118 @@ htpasswd_file="/etc/nginx/.htpasswd"
 credential_file="/root/netdata-basic-auth.txt"
 nginx_recreate_needed="false"
 
+configure_diagnostics() (
+  set -euo pipefail
+  umask 022
+  local account=missourai-diag home=/var/lib/missourai-diag
+  local shell="$home/diagnostics.py" keys="$home/.ssh/authorized_keys"
+  local repo entry key version context target dir
+  local policy=/etc/sudoers.d/missourai-diag
+  local project="${DIAGNOSTICS_PROJECT:-}"
+  repo="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+  exec 9>/run/missourai-diag.lock
+  flock 9
+
+  if [[ -L "$home" || -L "$home/.ssh" ]]; then
+    echo "Refusing a linked diagnostics home or SSH directory." >&2
+    exit 1
+  fi
+  if [[ "${DIAGNOSTICS_ACCESS:-}" == disabled ]]; then
+    rm -f -- "$keys" "$policy"
+    echo "Diagnostics key removed. Existing sessions are unaffected."
+    exit 0
+  fi
+  if [[ "${DIAGNOSTICS_ACCESS:-}" != enabled ]]; then
+    echo "Set DIAGNOSTICS_ACCESS to enabled or disabled." >&2
+    exit 1
+  fi
+  if [[ -n "$project" && ! "$project" =~ ^[a-z0-9][a-z0-9_-]{0,62}$ ]]; then
+    echo "Invalid DIAGNOSTICS_PROJECT Compose project name." >&2
+    exit 1
+  fi
+
+  # Accept one bare public key. Drop comments and never accept key options.
+  if [[ ! "${DIAGNOSTICS_PUBLIC_KEY:-}" =~ ^ssh-ed25519[[:blank:]]+([A-Za-z0-9+/]{68})([[:blank:]][^[:cntrl:]]*)?$ ]]; then
+    echo "Supply one Ed25519 public key in DIAGNOSTICS_PUBLIC_KEY." >&2
+    exit 1
+  fi
+  key="ssh-ed25519 ${BASH_REMATCH[1]}"
+  printf '%s\n' "$key" | ssh-keygen -lf - >/dev/null
+  if entry="$(getent passwd "$account")"; then
+    if [[ "$entry" != *":$home:$shell" || "$(id -nG "$account")" != "$account" ||
+          "$(id -u "$account")" == 0 || "$(passwd -S "$account")" != "$account L "* ]]; then
+      echo "Unexpected diagnostics account or privileges. Refusing to reuse it." >&2
+      exit 1
+    fi
+  elif [[ -e "$home" || -n "$(getent group "$account")" ]]; then
+    echo "Diagnostics home or group already exists without its account." >&2
+    exit 1
+  fi
+  for dir in "$home" "$home/.ssh"; do
+    if [[ -e "$dir" && "$(stat -c '%u:%g:%a' "$dir")" != 0:0:755 ]]; then
+      echo "Unexpected ownership or permissions on $dir." >&2
+      exit 1
+    fi
+  done
+
+  version="$(sed -nE 's/^yt-dlp = \{version = "([0-9.]+)".*/\1/p' "$repo/pyproject.toml")"
+  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+  if ! has_pkg python3-venv; then
+    apt-get update
+    apt-get install -y python3-venv
+  fi
+  if [[ -z "$entry" ]]; then
+    useradd --system --user-group --no-create-home --home-dir "$home" --shell "$shell" "$account"
+  fi
+  install -d -o root -g root -m 0755 "$home" "$home/.ssh"
+  if [[ ! -x "$home/venv/bin/python" ]]; then
+    /usr/bin/python3 -m venv "$home/venv"
+  fi
+  "$home/venv/bin/python" -I -m pip install "yt-dlp[default]==$version"
+  install -m 0644 "$repo"/missourai_django/transcription/transcription_utils/{youtube_worker,sources}.py "$home/"
+  touch "$home/probe.lock"
+  if [[ -n "$project" ]]; then
+    if [[ ! -x /usr/bin/docker ]]; then
+      echo "The isolated test runner requires /usr/bin/docker." >&2
+      exit 1
+    fi
+    if ! command -v visudo >/dev/null; then
+      apt-get update
+      apt-get install -y sudo
+    fi
+    # Never build uploaded source or include the production checkout as context.
+    context="$(mktemp -d)"
+    trap 'rm -rf -- "$context"' EXIT
+    install -m 0644 "$repo"/{pyproject.toml,poetry.lock,frontend/package.json,frontend/package-lock.json,scripts/run-tests.sh} "$context/"
+    install -m 0644 "$repo/docker/diagnostics.Dockerfile" "$context/Dockerfile"
+    /usr/bin/docker build -t missourai-diag-runner:local "$context"
+    install -m 0755 "$repo/scripts/diagnostics-host.py" "$home/host.new"
+    mv -fT "$home/host.new" "$home/host"
+    printf '%s\n' "$project" > "$home/project"
+    # Permit exact argument pairs only. Never grant access to the Docker CLI.
+    for target in 'logs web' 'logs celery-worker' 'logs nginx' \
+                  'test django' 'test frontend' 'test billing' 'test ui'; do
+      printf '%s ALL=(root) NOPASSWD: NOSETENV: %s/host %s\n' "$account" "$home" "$target"
+    done > "$policy.new"
+    chmod 0440 "$policy.new"
+    visudo -cf "$policy.new"
+    mv -fT "$policy.new" "$policy"
+  else
+    rm -f -- "$policy" "$home/host" "$home/project"
+  fi
+  install -m 0755 "$repo/scripts/diagnostics.py" "$shell.new"
+  mv -fT "$shell.new" "$shell"
+  printf 'restrict,command="diagnostics" %s\n' "$key" > "$keys.new"
+  chmod 0644 "$keys.new"
+  mv -fT "$keys.new" "$keys"
+  echo "Installed one restricted SSH key for $account."
+)
+
+if [[ "${1:-}" == --diagnostics-only ]]; then
+  configure_diagnostics
+  exit 0
+fi
+
 install_base_packages
 
 # An existing Docker installation may come from Docker's repository, Ubuntu,
@@ -420,5 +532,9 @@ configure_netdata_auth
 configure_netdata_docker_access
 ensure_netdata_running
 validate_security_state
+
+if [[ -n "${DIAGNOSTICS_ACCESS:-}" ]]; then
+  configure_diagnostics
+fi
 
 echo "Netdata installed. Access it through the app Nginx proxy at /netdata/ after deploying the updated compose and nginx config."
