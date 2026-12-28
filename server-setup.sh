@@ -43,6 +43,129 @@ htpasswd_file="/etc/nginx/.htpasswd"
 credential_file="/root/netdata-basic-auth.txt"
 nginx_recreate_needed="false"
 
+configure_agent() (
+  set -euo pipefail
+  umask 022
+  local role="${AGENT_ROLE:-}" account other repo entry key version context target dir
+  local pin=/etc/missourai-agent-role
+  case "$role" in
+    production) account=missourai-diag; other=missourai-dev ;;
+    development) account=missourai-dev; other=missourai-diag ;;
+    *) echo "Specify AGENT_ROLE=production or development." >&2; exit 1 ;;
+  esac
+  local home="/var/lib/$account" policy="/etc/sudoers.d/$account"
+  local shell="$home/diagnostics.py" keys="$home/.ssh/authorized_keys"
+  repo="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+  exec 9>/run/missourai-diag.lock
+  flock 9
+  if [[ -e "$pin" || -L "$pin" ]]; then
+    [[ -f "$pin" && ! -L "$pin" && "$(stat -c '%u:%g:%a' "$pin")" == 0:0:644 &&
+       "$(cat "$pin")" == "$role" ]] || { echo "Host role mismatch." >&2; exit 1; }
+  fi
+  for dir in "$home" "$home/.ssh"; do
+    if [[ -L "$dir" || ( -e "$dir" && ( ! -d "$dir" || "$(stat -c '%u:%g:%a' "$dir")" != 0:0:755 ) ) ]]; then
+      echo "Unsafe agent directory." >&2
+      exit 1
+    fi
+  done
+  if [[ "${AGENT_ACCESS:-}" == disabled ]]; then
+    rm -f -- "$keys" "$policy" "$home/host" "$home/project"
+    echo "Removed managed access. Existing sessions must be drained separately."
+    exit 0
+  fi
+  [[ "${AGENT_ACCESS:-}" == enabled ]] || { echo "Specify AGENT_ACCESS=enabled or disabled." >&2; exit 1; }
+  if getent passwd "$other" >/dev/null || [[ -e "/var/lib/$other" || -e "/etc/sudoers.d/$other" ]]; then
+    echo "Conflicting identity. Use a separate host." >&2
+    exit 1
+  fi
+  # Accept one bare public key. Drop comments and never accept key options.
+  if [[ ! "${AGENT_PUBLIC_KEY:-}" =~ ^ssh-ed25519[[:blank:]]+([A-Za-z0-9+/]{68})([[:blank:]][^[:cntrl:]]*)?$ ]]; then
+    echo "Supply one Ed25519 public key in AGENT_PUBLIC_KEY." >&2
+    exit 1
+  fi
+  key="ssh-ed25519 ${BASH_REMATCH[1]}"
+  printf '%s\n' "$key" | ssh-keygen -lf - >/dev/null
+  if entry="$(getent passwd "$account")"; then
+    if [[ "$entry" != *":$home:$shell" || "$(id -nG "$account")" != "$account" ||
+          "$(id -u "$account")" == 0 || "$(passwd -S "$account")" != "$account L "* ]]; then
+      echo "Unexpected diagnostics account or privileges. Refusing to reuse it." >&2
+      exit 1
+    fi
+  elif [[ -e "$home" || -n "$(getent group "$account")" ]]; then
+    echo "Diagnostics home or group already exists without its account." >&2
+    exit 1
+  fi
+
+  if [[ ! -e "$pin" ]]; then
+    printf '%s\n' "$role" > "$pin"
+  fi
+  # Retire the combined runner before any dependency installation can fail.
+  if [[ "$role" == production ]]; then
+    rm -f -- "$policy" "$home/host" "$home/project"
+  fi
+  if [[ -z "$entry" ]]; then
+    useradd --system --user-group --no-create-home --home-dir "$home" --shell "$shell" "$account"
+  fi
+  install -d -o root -g root -m 0755 "$home" "$home/.ssh"
+  if [[ "$role" == development ]]; then
+    if [[ ! -x /usr/bin/docker ]]; then
+      echo "The isolated test runner requires /usr/bin/docker." >&2
+      exit 1
+    fi
+    if ! command -v visudo >/dev/null; then
+      apt-get update
+      apt-get install -y sudo
+    fi
+    # Never build uploaded source or include the production checkout as context.
+    context="$(mktemp -d)"
+    trap 'rm -rf -- "$context"' EXIT
+    install -m 0644 "$repo"/{pyproject.toml,poetry.lock,frontend/package.json,frontend/package-lock.json,scripts/run-tests.sh} "$context/"
+    install -m 0644 "$repo/docker/diagnostics.Dockerfile" "$context/Dockerfile"
+    /usr/bin/docker build -t missourai-dev-runner:local "$context"
+    install -m 0755 "$repo/scripts/diagnostics-host.py" "$home/host.new"
+    mv -fT "$home/host.new" "$home/host"
+    for target in 'test django' 'test frontend' 'test billing' 'test ui'; do
+      printf '%s ALL=(root) NOPASSWD: NOSETENV: %s/host %s\n' "$account" "$home" "$target"
+    done > "$policy.new"
+    chmod 0440 "$policy.new"
+    visudo -cf "$policy.new"
+    mv -fT "$policy.new" "$policy"
+  else
+    version="$(sed -nE 's/^yt-dlp = \{version = "([0-9.]+)".*/\1/p' "$repo/pyproject.toml")"
+    [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+    if ! has_pkg python3-venv; then
+      apt-get update
+      apt-get install -y python3-venv
+    fi
+    if [[ ! -x "$home/venv/bin/python" ]]; then
+      /usr/bin/python3 -m venv "$home/venv"
+    fi
+    "$home/venv/bin/python" -I -m pip install "yt-dlp[default]==$version"
+    install -m 0644 "$repo"/missourai_django/transcription/transcription_utils/{youtube_worker,sources}.py "$home/"
+    touch "$home/probe.lock"
+  fi
+  install -m 0755 "$repo/scripts/diagnostics.py" "$shell.new"
+  mv -fT "$shell.new" "$shell"
+  printf 'restrict,command="diagnostics" %s\n' "$key" > "$keys.new"
+  chmod 0644 "$keys.new"
+  mv -fT "$keys.new" "$keys"
+  echo "Installed one restricted SSH key for $account."
+)
+
+# Keep role changes separate from full firewall and monitoring setup.
+if [[ -n "${DIAGNOSTICS_ACCESS+x}${DIAGNOSTICS_PROJECT+x}${DIAGNOSTICS_PUBLIC_KEY+x}" ]]; then
+  echo "Legacy combined access retired. See docs/operations/agent-access.md." >&2
+  exit 1
+fi
+if [[ $# == 1 && "$1" == --agent-only ]]; then
+  configure_agent
+  exit 0
+fi
+if [[ $# != 0 || -n "${AGENT_ACCESS+x}${AGENT_ROLE+x}${AGENT_PUBLIC_KEY+x}" ]]; then
+  echo "Agent configuration requires --agent-only." >&2
+  exit 1
+fi
+
 install_base_packages
 
 # An existing Docker installation may come from Docker's repository, Ubuntu,
