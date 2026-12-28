@@ -5,6 +5,85 @@ Has separate environments for ML Experiments and Web Application. Changes in ML 
 - The ML environment is pinned to Python 3.11.6 via Pyenv and Poetry.
 - The web application runs on Python 3.12 inside Docker images.
 
+## Working through the infrastructure roadmap with Codex
+
+Start with [Human Action Required](https://github.com/users/KarlSchoch/projects/1/views/5)
+to see what needs your judgment. If you're looking for work to start, open
+[Agent Ready](https://github.com/users/KarlSchoch/projects/1/views/4).
+**Use one implementation session per deliverable and a fresh session for
+independent review.** You can resume either from GitHub without copying the
+previous conversation.
+
+### Find the right work
+
+| Question | Where to look |
+| --- | --- |
+| Why are we doing this? | [Project README](https://github.com/users/KarlSchoch/projects/1) and [roadmap and decisions](planning/InfrastructureRoadmap.md) |
+| Which capability comes next? | [Strategic Roadmap](https://github.com/users/KarlSchoch/projects/1/views/1) shows three milestones, each with two phase issues. |
+| What does the phase require? | [Phase Breakdown](https://github.com/users/KarlSchoch/projects/1/views/3) links tasks to their parent and acceptance criteria. |
+| Which tasks belong in one PR? | [Deliverable Progress](https://github.com/users/KarlSchoch/projects/1/views/6) shows the shared deliverable code. |
+| What's underway or blocked? | [Implementation Board](https://github.com/users/KarlSchoch/projects/1/views/2) and the latest issue or PR comments. |
+
+The board is private. Repository issues and PRs are public. Keep credentials,
+customer data, raw logs and private endpoints out of them. If a session can't
+read the board, give it the phase or PR link and ask it to flag any status
+or dependency it couldn't verify.
+
+### Walk through a review and the next deliverable
+
+Open Codex in a checkout that includes the [repository skills](.agents/skills).
+Type `$` to select a skill. If it's missing, check the branch and restart
+Codex. The examples use [PR #95](https://github.com/KarlSchoch/missour.ai/pull/95)
+and [Phase 1](https://github.com/KarlSchoch/missour.ai/issues/50). Substitute
+the current PR and deliverable as the project advances.
+
+**1. Review the proposed outcome.** Start a fresh session so the reviewer
+forms its own assessment. The [review skill](.agents/skills/review-pr/SKILL.md)
+keeps the review read-only by default.
+
+> $review-pr 95. Explain the change, check it against issues #56–60 and
+> walk me through the highest-risk acceptance checks one at a time.
+> Run safe local checks and tell me what would make you reject the PR.
+
+For 1A, pressure-test whether production rejects a development test request,
+whether a revoked key stops working and whether the operator retains recovery
+access. Ask which results came from disposable fixtures and which require a
+live operator. A fresh session gives a second opinion under the same GitHub
+identity. It cannot supply an independent GitHub approval.
+
+**2. Request changes or accept the work.** Record findings on the PR so the
+implementation session can pick them up. You can reuse the original session
+or start a new one with the PR link.
+
+> Address the review feedback on PR #95. Reuse its branch, rerun affected
+> checks, and update the human validation guide. Leave the PR open for review.
+
+Review the revised commit before merging. Keep any provisioning task open
+until the authorized target has been verified. Merging code gives no permission
+to spend money, change access, modify live infrastructure or deploy.
+
+**3. Start the next deliverable.** When dependencies allow, open a new
+implementation session. The [implementation skill](.agents/skills/implement-deliverable/SKILL.md)
+uses the board and linked issues to assemble the work.
+
+> $implement-deliverable 1B. Check Phase 1 and issues #61–65, including
+> what 1A actually verified. Complete the authorized work on one branch
+> and prepare one PR. Ask before provisioning a Droplet or changing DNS.
+
+Expect focused commits, evidence on each issue and one request for human
+review on the lead task. If a decision blocks only part of the work, the
+agent should explain the trade-off and continue independent tasks.
+
+**4. Hand off between sessions.** Before pausing, ask the agent to record the
+branch, commit, tests and skips, open decisions and next safe action on the
+issue or PR. To resume, give a fresh session that link and ask it to check
+the current state before continuing. Close the phase once its integrated
+outcome has been demonstrated.
+
+See [agent instructions](AGENTS.md), the [workflow](docs/development/agent-workflow.md),
+[human validation guide](docs/development/human-validation.md) and
+[completion criteria](docs/development/definition-of-done.md).
+
 ## Prerequisites
 
 Make sure you have the following tools installed:
