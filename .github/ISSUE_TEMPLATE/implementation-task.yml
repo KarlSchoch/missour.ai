@@ -1,0 +1,36 @@
+name: Implementation task
+description: Define one independently verifiable task
+body:
+  - type: markdown
+    attributes:
+      value: "Public issue. Exclude credentials, private infrastructure details, raw logs and customer data."
+  - type: textarea
+    id: section-1
+    attributes:
+      label: "Parent issue and deliverable"
+    validations:
+      required: true
+  - type: textarea
+    id: section-2
+    attributes:
+      label: "Required behavior and constraints"
+    validations:
+      required: true
+  - type: textarea
+    id: section-3
+    attributes:
+      label: "Dependencies and authorized environment"
+    validations:
+      required: false
+  - type: textarea
+    id: section-4
+    attributes:
+      label: "Acceptance tests and human pressure test"
+    validations:
+      required: false
+  - type: textarea
+    id: section-5
+    attributes:
+      label: "Documentation and recovery"
+    validations:
+      required: false
