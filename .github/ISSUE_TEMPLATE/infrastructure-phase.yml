@@ -1,0 +1,36 @@
+name: Infrastructure phase
+description: Define a capability and how to demonstrate it
+body:
+  - type: markdown
+    attributes:
+      value: "Public issue. Exclude credentials, private infrastructure details, raw logs and customer data."
+  - type: textarea
+    id: section-1
+    attributes:
+      label: "Objective and context"
+    validations:
+      required: true
+  - type: textarea
+    id: section-2
+    attributes:
+      label: "Scope and deferred decisions"
+    validations:
+      required: true
+  - type: textarea
+    id: section-3
+    attributes:
+      label: "Proposed deliverables and dependencies"
+    validations:
+      required: false
+  - type: textarea
+    id: section-4
+    attributes:
+      label: "Security, cost and recovery"
+    validations:
+      required: false
+  - type: textarea
+    id: section-5
+    attributes:
+      label: "Acceptance exercise and evidence"
+    validations:
+      required: false

@@ -1,0 +1,30 @@
+name: Architecture decision
+description: Compare options and request a decision
+body:
+  - type: markdown
+    attributes:
+      value: "Public issue. Exclude credentials, private infrastructure details, raw logs and customer data."
+  - type: textarea
+    id: section-1
+    attributes:
+      label: "Context and decision owner"
+    validations:
+      required: true
+  - type: textarea
+    id: section-2
+    attributes:
+      label: "Options and evaluation criteria"
+    validations:
+      required: true
+  - type: textarea
+    id: section-3
+    attributes:
+      label: "Recommendation and trade-offs"
+    validations:
+      required: false
+  - type: textarea
+    id: section-4
+    attributes:
+      label: "Cost, reversibility and revisit conditions"
+    validations:
+      required: false

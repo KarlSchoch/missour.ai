@@ -1,0 +1,30 @@
+name: Investigation
+description: Document symptoms and a safe reproduction plan
+body:
+  - type: markdown
+    attributes:
+      value: "Public issue. Exclude credentials, private infrastructure details, raw logs and customer data."
+  - type: textarea
+    id: section-1
+    attributes:
+      label: "Observed and expected behavior"
+    validations:
+      required: true
+  - type: textarea
+    id: section-2
+    attributes:
+      label: "Sanitized reproduction and environment"
+    validations:
+      required: true
+  - type: textarea
+    id: section-3
+    attributes:
+      label: "Evidence, unknowns and impact"
+    validations:
+      required: false
+  - type: textarea
+    id: section-4
+    attributes:
+      label: "Next experiment and acceptance signal"
+    validations:
+      required: false
