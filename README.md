@@ -494,6 +494,14 @@ Django stores application/job metrics in its database, while Netdata stores
 host-level CPU, memory, disk, network, process, and container telemetry in
 Netdata's own metrics database.
 
+#### Agent access
+
+See the [agent identity and recovery runbook](docs/operations/agent-access.md)
+for isolated development testing, production diagnostics, migration from the
+combined account and disposable SSH validation. Account provisioning requires
+an explicit host role and `--agent-only`. Routine server setup leaves existing
+agent access unchanged.
+
 #### Netdata Installation
 
 On a new Ubuntu server, run:
